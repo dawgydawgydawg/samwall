@@ -5,6 +5,10 @@
 Samwall is a free app for Samsung smart TVs. Tell it where your camera recorder (NVR) lives, log in once, and it finds every camera by itself. You get a grid of all your cameras; pick one and press OK to watch it full screen and live. No extra box, no cloud account, no subscription: the TV talks straight to the NVR on your home network.
 
 <p align="center">
+  <img src="docs/samwall-tv.jpg" width="820" alt="Samwall on a Samsung TV: a grid of four cameras named Front Door, Backyard, Driveway and Garage">
+</p>
+
+<p align="center">
   <a href="https://github.com/dawgydawgydawg/samwall/releases/latest/download/Samwall.wgt"><img alt="Download Samwall.wgt" src="https://img.shields.io/badge/Download-Samwall.wgt-1f6feb?style=for-the-badge"></a>
   &nbsp;
   <a href="https://github.com/dawgydawgydawg/samwall/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/dawgydawgydawg/samwall?style=for-the-badge&label=latest"></a>
