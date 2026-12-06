@@ -64,13 +64,71 @@ read-only at `http://<tv-ip>:8096/log`. Add `"selftest": true` to also run Diagn
 camera 1 fullscreen once.
 `sdb shell 0 debug` (Web Inspector) is refused on retail TVs for this app. Turn debug off for normal use.
 
-## Build and install
+## Install on your TV
+
+Samwall is not in Samsung's app store, so it is installed ("sideloaded") from a computer on the same network as the TV. This takes about 15 minutes the first time. It has been tested on a 2023 Samsung S90C; other Tizen TVs from 2017 onwards should work the same way.
+
+### What you need
+
+- A Samsung smart TV (Tizen) and a Windows, macOS or Linux computer on the same network.
+- A free [Samsung account](https://account.samsung.com/). Samsung TVs only run sideloaded apps that are signed with a certificate made for that specific TV, and Samsung issues those certificates to account holders.
+- `Samwall.wgt`, from the [latest release](https://github.com/dawgydawgydawg/samwall/releases/latest), or build it yourself (see [Building from source](#building-from-source)).
+
+### 1. Turn on Developer Mode on the TV
+
+1. Find your computer's IP address on the local network (for example `192.168.1.20`).
+2. On the TV, open **Apps** from the home screen.
+3. On the remote, press **1 2 3 4 5** (with the on-screen number pad if your remote has no number keys). A Developer Mode window opens.
+4. Switch **Developer mode** to **On**, enter your computer's IP address as **Host PC IP**, and press **OK**.
+5. Restart the TV fully: hold the power button on the remote until the Samsung logo appears, or unplug it for 30 seconds. Back in **Apps**, "Developer Mode" now shows at the top.
+
+### 2. Install with Apps2Samsung (easiest)
+
+[Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung) is a free, open-source installer that makes the TV certificate for you.
+
+1. Install Apps2Samsung on the computer and open it.
+2. It finds the TV on the network. Sign in with your Samsung account when it asks: this creates the signing certificate for your TV, once.
+3. Choose to install a local `.wgt` file, pick `Samwall.wgt`, and install.
+
+Samwall then appears in the TV's **Apps** list. Install updates the same way; the app keeps its settings.
+
+### 2 (alternative). Install with Samsung's Tizen Studio
+
+For developers who already use Samsung's tools:
+
+1. Install [Tizen Studio](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html) with the TV extensions and the Samsung Certificate Extension.
+2. In **Certificate Manager**, create a **Samsung** certificate profile (not a Tizen one). When asked for devices, connect the TV first so its DUID is added to the distributor certificate.
+3. Connect and install:
+   ```sh
+   sdb connect <tv-ip>
+   tizen package -t wgt -s <your-profile> -- path/to/unpacked-samwall
+   tizen install -n Samwall.wgt -t <tv-name-from-sdb-devices>
+   ```
+
+### 3. First start
+
+1. Open **Samwall** on the TV.
+2. On the first start it opens **Connect an NVR**. Enter the NVR's address (for example `https://frigate.example.lan:8971`), leave **Type** on **Auto-detect** or pick your NVR, enter user and password, and press **Connect**. Use a view-only account where your NVR has one. Press the red **A** button later to add or remove NVRs.
+3. Samwall finds the cameras and shows them as a grid. **OK** opens a camera full screen, **◀ ▶** change camera, **Back** returns.
+
+To skip typing passwords with the remote, build a private copy with your sources baked in (see `provision.json` below).
+
+### Troubleshooting
+
+- **Apps2Samsung or `sdb` cannot find the TV:** check that Developer Mode shows in **Apps**, that the Host PC IP is your computer's current address, and that the TV was fully restarted after changing it.
+- **"Author certificate not match" when updating:** the app on the TV was signed with a different certificate. Uninstall Samwall from the TV and install again (its sources then have to be added again).
+- **Cameras list but live video stays black (Frigate):** WebRTC needs the go2rtc settings in [Frigate notes](#frigate-notes) and port 8555 reachable from the TV. Samwall falls back to MJPEG on its own; press **OK** in full screen to cycle playback modes.
+- **Anything else:** open **Diagnostics** (yellow **C** button) on the TV, and include what it shows in an [issue](https://github.com/dawgydawgydawg/samwall/issues).
+
+Developer Mode can stay on. If you also use other sideloaded apps that need a different Host PC IP, change it back afterwards; Samwall keeps working.
+
+## Building from source
 
 ```sh
 tools/build.sh                    # Samwall.wgt (public) and, if provision.json exists, Samwall-private.wgt
 apps2samsung-cli install ./Samwall-private.wgt --tv <tv-ip> --yes
 ```
-TV needs Developer Mode on with this machine as the host PC. `provision.json` (git-ignored, never in the
+`tools/build.sh` needs `zip`. The TV needs Developer Mode on with this machine as the host PC (see above). `provision.json` (git-ignored, never in the
 public build) seeds sources on first launch so nobody types passwords with a remote:
 `{"sources":[{"type":"frigate","url":"https://…","user":"…","pass":"…"}]}`
 

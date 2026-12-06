@@ -1,0 +1,28 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds Samwall.wgt and attaches it to a GitHub release.
+# The build has no provision.json, so the released file never contains anyone's NVR logins.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Samwall.wgt
+        run: |
+          test ! -e provision.json
+          sh tools/build.sh
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Samwall.wgt
+          generate_release_notes: true
