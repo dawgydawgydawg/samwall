@@ -20,6 +20,7 @@ Samwall is a free app for Samsung smart TVs. Tell it where your camera recorder 
 - **Full screen in one press:** highlight a camera and press OK. Use ◀ ▶ to flip to the next camera, Back to return to the grid.
 - **Works with what you have:** Frigate, Blue Iris, Agent DVR / iSpy, go2rtc, Shinobi, ZoneMinder and Home Assistant (details [below](#supported-nvrs)).
 - **Set up once:** it remembers your NVRs, and it can show cameras from several NVRs together.
+- **Kind to OLED screens:** after a minute without a button press it goes full screen and moves through the cameras, so nothing sits still long enough to mark the panel. Choose 15 s, 30 s or 60 s per camera, or off, with the **Screen care** button at the top of the grid.
 - **Stays private:** your logins stay on the TV, and video goes from the NVR to the TV without leaving your network.
 
 ## Get it on your TV in 3 steps
@@ -143,6 +144,11 @@ Put go2rtc in front of them and use the go2rtc adapter.
 Remote: arrows move, OK opens/activates, Back returns; in fullscreen ◀ ▶ (or CH +/-) change camera, ▲ ▼ change
 stream (main/sub), OK tries the next playback mode. Red (A) = sources, yellow (C) = diagnostics; both are
 also buttons at the top of the grid.
+
+Screen care (OLED): after 60 s without a key press on the grid or a camera, the app opens fullscreen and steps to
+the next camera every `careSec` seconds (default 30, saved with the sources; the grid's **Screen care** button
+steps 30 → 60 → 15 → off). Any key stops it and restarts the 60 s wait. The fullscreen name bar fades after 4 s
+and is drawn a few pixels off each time it appears.
 
 ### Debugging on the TV
 

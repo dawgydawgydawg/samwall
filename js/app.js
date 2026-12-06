@@ -11,6 +11,12 @@
   var snapTimer = null, refreshTimers = [];
   var full = { idx: 0, stream: 0, mode: 0, handle: null, token: 0, osdTimer: null, watchdog: null };
 
+  // Screen care for OLED TVs: after IDLE_MS without a remote press on the grid or a camera, go fullscreen
+  // and move to the next camera every state.careSec seconds, so nothing stays on screen for long.
+  var IDLE_MS = 60000;
+  var CARE_DEFAULT = 30;              // seconds per camera; 0 = off
+  var care = { idle: null, cycle: null, cycling: false };
+
   // ---------- startup ----------
   function init() {
     registerKeys();
@@ -24,6 +30,7 @@
     $('diag-run').addEventListener('click', runDiagnostics);
     $('diag-back').addEventListener('click', function () { show(prevScreen && prevScreen !== 'diag' ? prevScreen : 'grid'); });
     document.addEventListener('keydown', onKey, true);
+    document.addEventListener('click', userActive, true);   // pointer/mouse counts as activity too
     CW.log('Samwall start · ' + navigator.userAgent);
     provision().then(function () {
       if (state.debug) {
@@ -190,6 +197,54 @@
     prevScreen = screen;
     screen = name;
     ['grid', 'full', 'setup', 'diag'].forEach(function (s) { $(s + '-screen').hidden = s !== name; });
+    armIdle();
+  }
+
+  // ---------- screen care (OLED) ----------
+  function careSec() { return typeof state.careSec === 'number' ? state.careSec : CARE_DEFAULT; }
+
+  var CARE_STEPS = [30, 60, 15, 0];
+  function careLabel() { return 'Screen care: ' + (careSec() ? careSec() + ' s' : 'off'); }
+
+  // Grid button: each OK steps 30 s -> 60 s -> 15 s -> off -> 30 s ...
+  function stepCare() {
+    var i = CARE_STEPS.indexOf(careSec());
+    state.careSec = CARE_STEPS[(i + 1) % CARE_STEPS.length];
+    CW.save(state);
+    $('care-btn').textContent = careLabel();
+    toast(careSec() ? 'After a minute without a button press, cameras go fullscreen and change every ' + careSec() + ' s'
+                    : 'Screen care off: the grid stays as it is');
+    toastTimer = setTimeout(function () { $('toast').hidden = true; }, 4000);
+  }
+
+  function armIdle() {
+    clearTimeout(care.idle);
+    if (care.cycling || !careSec() || (screen !== 'grid' && screen !== 'full')) return;
+    care.idle = setTimeout(startCycle, IDLE_MS);
+  }
+
+  function startCycle() {
+    if (!cams.length || (screen !== 'grid' && screen !== 'full')) return;
+    care.cycling = true;
+    CW.log('screen care: cycling cameras every ' + careSec() + ' s');
+    var next = function () { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); };
+    if (screen !== 'full') {
+      var i = cams.findIndex(function (c) { return c.key === state.last; });
+      openFull(i >= 0 ? i : 0);
+    } else if (cams.length > 1) next();      // this camera has already been up for the idle minute
+    if (cams.length > 1) care.cycle = setInterval(next, careSec() * 1000);
+  }
+
+  function stopCycle() {
+    if (!care.cycling) return;
+    care.cycling = false;
+    clearInterval(care.cycle);
+  }
+
+  // Any remote press or click ends cycling (the key still does its normal job) and restarts the idle wait.
+  function userActive() {
+    stopCycle();
+    setTimeout(armIdle, 0);   // after the key has changed screens, if it did
   }
 
   function showSetup() {
@@ -216,9 +271,12 @@
     grid.innerHTML = '';
     var bar = document.querySelector('#grid-screen .bar');
     if (!bar.querySelector('button')) {
-      [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }]]
+      [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }],
+       [careLabel(), stepCare, 'care-btn']]
         .forEach(function (b) {
-          var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]); bar.appendChild(el);
+          var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]);
+          if (b[2]) el.id = b[2];
+          bar.appendChild(el);
         });
     }
     var bad = state.sources.filter(function (s) { return live[s.id] && live[s.id].error; });
@@ -366,6 +424,7 @@
 
   function showOsd() {
     var o = $('full-osd');
+    o.style.transform = 'translate(' + Math.round(Math.random() * 24 - 12) + 'px,' + Math.round(Math.random() * 16) + 'px)';
     o.classList.remove('faded');
     clearTimeout(full.osdTimer);
     full.osdTimer = setTimeout(function () { o.classList.add('faded'); }, 4000);
@@ -454,6 +513,7 @@
 
   // ---------- keys ----------
   function onKey(e) {
+    userActive();
     var k = e.keyCode;
     var active = document.activeElement;
     var typing = active && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
