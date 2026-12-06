@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://camwall.local/CamWall" version="0.1.0" viewmodes="maximized">
+    <!-- Package and application IDs keep their original CamWall values so installs on a TV update in place. -->
+    <tizen:application id="CmWall0001.CamWall" package="CmWall0001" required_version="3.0"/>
+    <tizen:profile name="tv-samsung"/>
+    <name>Samwall</name>
+    <description>Samsung TV camera wall for Frigate, Agent DVR, Blue Iris, Shinobi, ZoneMinder, Home Assistant and go2rtc.</description>
+    <content src="index.html"/>
+    <icon src="icon.png"/>
+    <feature name="http://tizen.org/feature/screen.size.all"/>
+    <feature name="http://tizen.org/feature/web.service"/>
+    <access origin="*" subdomains="true"/>
+    <tizen:allow-navigation>*</tizen:allow-navigation>
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
+    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
+    <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"
+                   encryption="disable" install-location="auto" hwkey-event="enable"/>
+    <!-- Helper service: logs in for the UI and relays self-signed NVRs (service/service.js) -->
+    <tizen:service id="CmWall0001.Service">
+        <tizen:content src="service/service.js"/>
+        <tizen:name>SamwallService</tizen:name>
+        <tizen:description>Samwall helper service</tizen:description>
+    </tizen:service>
+</widget>

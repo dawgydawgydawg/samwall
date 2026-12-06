@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Samwall</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <!-- Grid of all cameras from every connected NVR -->
+  <section id="grid-screen" class="screen" hidden>
+    <header class="bar">
+      <h1>Samwall</h1>
+      <span id="grid-status" class="muted"></span>
+      <span class="hint">OK: fullscreen · <b class="key red">A</b> sources · <b class="key yellow">C</b> diagnostics</span>
+    </header>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <!-- One camera fullscreen -->
+  <section id="full-screen" class="screen" hidden>
+    <div id="player" class="player"></div>
+    <div id="full-osd" class="osd">
+      <span id="full-name"></span>
+      <span id="full-mode" class="muted"></span>
+      <span class="hint">◀ ▶ camera · ▲ ▼ stream/mode · Back: grid</span>
+    </div>
+  </section>
+
+  <!-- Add / manage NVR sources -->
+  <section id="setup-screen" class="screen" hidden>
+    <div class="panel">
+      <h1>Connect an NVR</h1>
+      <p class="muted">Enter its address and log in once. Samwall finds the cameras by itself.</p>
+      <form id="setup-form" autocomplete="off">
+        <label>Address <input name="url" type="url" placeholder="https://frigate.example.lan" required></label>
+        <label>Type
+          <select name="type" id="type-select"><option value="auto">Auto-detect</option></select>
+        </label>
+        <label>User <input name="user" type="text"></label>
+        <label>Password <input name="pass" type="password"></label>
+        <label id="token-row">Token / API key <input name="token" type="password"
+          placeholder="Home Assistant long-lived token, Shinobi API key (optional)"></label>
+        <div class="row">
+          <button type="submit" class="primary">Connect</button>
+          <button type="button" id="setup-cancel">Back</button>
+        </div>
+        <p id="setup-msg" class="msg"></p>
+      </form>
+      <h2>Connected</h2>
+      <ul id="source-list" class="sources"></ul>
+    </div>
+  </section>
+
+  <!-- What works and what does not, per source -->
+  <section id="diag-screen" class="screen" hidden>
+    <div class="panel wide">
+      <h1>Diagnostics</h1>
+      <pre id="diag-log"></pre>
+      <div class="row"><button id="diag-run" class="primary">Run again</button><button id="diag-back">Back</button></div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="js/util.js"></script>
+  <script src="js/players.js"></script>
+  <script src="js/adapters/frigate.js"></script>
+  <script src="js/adapters/go2rtc.js"></script>
+  <script src="js/adapters/agentdvr.js"></script>
+  <script src="js/adapters/blueiris.js"></script>
+  <script src="js/adapters/shinobi.js"></script>
+  <script src="js/adapters/zoneminder.js"></script>
+  <script src="js/adapters/homeassistant.js"></script>
+  <script src="js/nav.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

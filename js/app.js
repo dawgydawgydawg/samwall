@@ -1,0 +1,509 @@
+/* Samwall app: sources -> cameras -> grid -> fullscreen, driven by a TV remote. */
+(function () {
+  'use strict';
+  var CW = window.CW;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var state = CW.load();             // { sources: [{id,type,url,user,pass,token,name}], last }
+  var live = {};                     // source id -> { adapter, session, cams, error }
+  var cams = [];                     // flat [{ src, cam }]
+  var screen = null, prevScreen = null;
+  var snapTimer = null, refreshTimers = [];
+  var full = { idx: 0, stream: 0, mode: 0, handle: null, token: 0, osdTimer: null, watchdog: null };
+
+  // ---------- startup ----------
+  function init() {
+    registerKeys();
+    CW.service.start();
+    var sel = $('type-select');
+    CW.adapters.forEach(function (a) {
+      var o = document.createElement('option'); o.value = a.id; o.textContent = a.name; sel.appendChild(o);
+    });
+    $('setup-form').addEventListener('submit', onAddSource);
+    $('setup-cancel').addEventListener('click', function () { cams.length ? showGrid() : null; });
+    $('diag-run').addEventListener('click', runDiagnostics);
+    $('diag-back').addEventListener('click', function () { show(prevScreen && prevScreen !== 'diag' ? prevScreen : 'grid'); });
+    document.addEventListener('keydown', onKey, true);
+    CW.log('Samwall start · ' + navigator.userAgent);
+    provision().then(function () {
+      if (state.debug) {
+        // Private debug build: log readable on the LAN at http://<tv>:8096/log, self-test once connected
+        CW.service.enableDebug();
+        if (state.selftest) setTimeout(function () { if (screen === 'grid') showDiag(); }, 8000);
+      }
+      if (!state.sources.length) return showSetup();
+      connectAll().then(showGrid);
+    });
+  }
+
+  // Optional provision.json packed into a private build: seeds sources on first run so nobody has to
+  // type long passwords with a remote. Never part of the public package.
+  function provision() {
+    return fetch('provision.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) {
+        if (!p) return;
+        state.debug = !!p.debug;               // follows the installed build every launch
+        state.selftest = !!p.selftest;         // debug builds: run Diagnostics + one fullscreen on launch
+        if (state.sources.length || !p.sources) { CW.save(state); return; }
+        p.sources.forEach(function (s, i) {
+          s.id = s.id || ('p' + i);
+          s.url = CW.trimBase(s.url);
+          s.type = s.type || 'auto';
+          state.sources.push(s);
+        });
+        CW.save(state);
+        CW.log('provisioned ' + p.sources.length + ' source(s)');
+      }).catch(function () { /* no provision file */ });
+  }
+
+  function registerKeys() {
+    try {
+      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
+        'ChannelUp', 'ChannelDown', 'MediaPlayPause', 'MediaPlay', 'MediaPause']);
+    } catch (e) { /* not on a TV */ }
+  }
+
+  // ---------- sources ----------
+  function connectAll() {
+    toast('Connecting…');
+    refreshTimers.forEach(clearInterval); refreshTimers = [];
+    return Promise.all(state.sources.map(function (src) {
+      return connectSource(src).then(function (r) { live[src.id] = r; }, function (e) {
+        live[src.id] = { error: e.message, cams: [] };
+        CW.log('source ' + src.url + ' failed: ' + e.message);
+      });
+    })).then(function () {
+      rebuildCams();
+      state.sources.forEach(function (src) {
+        var l = live[src.id];
+        if (l && l.adapter && l.adapter.refreshMs) {
+          refreshTimers.push(setInterval(function () { relist(src); }, l.adapter.refreshMs));
+        }
+      });
+      hideToast();
+    });
+  }
+
+  // Direct first; if the NVR can't be reached from the page (self-signed TLS, no CORS) and the on-TV
+  // helper is running, go through its relay instead.
+  function connectSource(src) {
+    return connectDirect(src).catch(function (e) {
+      if (!/network error|timed out/.test(e.message)) throw e;
+      return CW.service.start().then(function (up) {
+        if (!up) throw e;
+        CW.log(src.url + ': direct failed (' + e.message + '), retrying through the helper relay');
+        var viaSrc = Object.assign({}, src, { url: CW.service.via(src.url), realUrl: src.url });
+        return connectDirect(viaSrc);
+      });
+    });
+  }
+
+  function connectDirect(src) {
+    var pick = src.type && src.type !== 'auto' ? Promise.resolve(CW.adapterById(src.type)) : detect(src.url);
+    return pick.then(function (adapter) {
+      if (!adapter) throw new Error('Could not tell what kind of NVR this is; pick the type by hand');
+      CW.log(src.url + ' → ' + adapter.name);
+      return Promise.resolve(adapter.connect(src)).then(function (session) {
+        return Promise.resolve(adapter.cameras(session)).then(function (list) {
+          CW.log(adapter.name + ': ' + list.length + ' camera(s)');
+          return { adapter: adapter, session: session, cams: list };
+        });
+      });
+    });
+  }
+
+  function relist(src) {
+    connectSource(src).then(function (r) { live[src.id] = r; rebuildCams(); if (screen === 'grid') renderGrid(); })
+      .catch(function (e) { CW.log('refresh ' + src.url + ': ' + e.message); });
+  }
+
+  // Fetch the front page once, then ask each adapter whether it recognises it.
+  function detect(url) {
+    return CW.http(url + '/', { timeout: 6000 }).then(function (r) {
+      return r.text().then(function (t) { return { status: r.status, html: t || '' }; });
+    }, function (e) {
+      CW.log('detect: ' + url + ' unreachable: ' + e.message);
+      throw new Error('Cannot reach ' + url + ' (' + e.message + ')');
+    }).then(function (root) {
+      var list = CW.adapters.slice();
+      return (function next() {
+        if (!list.length) return null;
+        var a = list.shift();
+        return Promise.resolve(a.probe(url, root)).catch(function () { return false; })
+          .then(function (yes) { return yes ? a : next(); });
+      })();
+    });
+  }
+
+  function rebuildCams() {
+    cams = [];
+    state.sources.forEach(function (src) {
+      var l = live[src.id];
+      (l && l.cams || []).forEach(function (cam) { cams.push({ src: src, cam: cam, key: src.id + ':' + cam.id }); });
+    });
+  }
+
+  function onAddSource(ev) {
+    ev.preventDefault();
+    var f = ev.target;
+    var src = {
+      id: 's' + Date.now().toString(36),
+      type: f.type.value,
+      url: CW.trimBase(f.url.value),
+      user: f.user.value.trim(),
+      pass: f.pass.value,
+      token: f.token.value.trim()
+    };
+    var msg = $('setup-msg');
+    msg.className = 'msg'; msg.textContent = 'Connecting to ' + src.url + '…';
+    connectSource(src).then(function (r) {
+      src.type = r.adapter.id;                    // remember what auto-detect found
+      src.name = r.adapter.name;
+      state.sources.push(src);
+      CW.save(state);
+      live[src.id] = r;
+      if (r.adapter.refreshMs) refreshTimers.push(setInterval(function () { relist(src); }, r.adapter.refreshMs));
+      rebuildCams();
+      msg.className = 'msg good';
+      msg.textContent = r.adapter.name + ': found ' + r.cams.length + ' camera(s).';
+      f.reset();
+      renderSources();
+      setTimeout(showGrid, 1200);
+    }, function (e) {
+      msg.className = 'msg bad';
+      msg.textContent = e.message;
+    });
+  }
+
+  function removeSource(id) {
+    state.sources = state.sources.filter(function (s) { return s.id !== id; });
+    delete live[id];
+    CW.save(state);
+    rebuildCams();
+    renderSources();
+  }
+
+  // ---------- screens ----------
+  function show(name) {
+    if (screen === 'grid' && name !== 'grid') stopSnapshots();
+    if (screen === 'full' && name !== 'full') stopFull();
+    prevScreen = screen;
+    screen = name;
+    ['grid', 'full', 'setup', 'diag'].forEach(function (s) { $(s + '-screen').hidden = s !== name; });
+  }
+
+  function showSetup() {
+    show('setup');
+    renderSources();
+    CW.nav.first($('setup-screen'));
+  }
+
+  function showGrid() {
+    if (!cams.length && !state.sources.length) return showSetup();
+    show('grid');
+    renderGrid();
+  }
+
+  function showDiag() {
+    show('diag');
+    CW.nav.set($('diag-run'));
+    runDiagnostics();
+  }
+
+  // ---------- grid ----------
+  function renderGrid() {
+    var grid = $('grid');
+    grid.innerHTML = '';
+    var bar = document.querySelector('#grid-screen .bar');
+    if (!bar.querySelector('button')) {
+      [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }]]
+        .forEach(function (b) {
+          var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]); bar.appendChild(el);
+        });
+    }
+    var bad = state.sources.filter(function (s) { return live[s.id] && live[s.id].error; });
+    $('grid-status').textContent = cams.length + ' camera' + (cams.length === 1 ? '' : 's') +
+      (bad.length ? ' · ' + bad.length + ' source(s) failed: ' + bad.map(function (s) { return live[s.id].error; }).join('; ') : '');
+    var n = cams.length;
+    var cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+    var rows = Math.max(1, Math.ceil(n / cols));
+    grid.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
+    grid.style.gridTemplateRows = 'repeat(' + Math.min(rows, 4) + ', 1fr)';
+    grid.style.overflowY = rows > 4 ? 'auto' : 'hidden';
+    cams.forEach(function (c, i) {
+      var t = document.createElement('div');
+      t.className = 'tile';
+      t.dataset.idx = i;
+      t.innerHTML = '<img alt=""><div class="label"></div>';
+      t.querySelector('.label').textContent = c.cam.name;
+      if (state.sources.length > 1) {
+        var s = document.createElement('span'); s.className = 'src'; s.textContent = c.src.name || c.src.url; t.querySelector('.label').appendChild(s);
+      }
+      t.addEventListener('click', function () { openFull(i); });
+      grid.appendChild(t);
+    });
+    var lastIdx = cams.findIndex(function (c) { return c.key === state.last; });
+    CW.nav.set(grid.children[lastIdx >= 0 ? lastIdx : 0] || bar.querySelector('button'));
+    startSnapshots();
+  }
+
+  // One snapshot request at a time per source, round-robin over its tiles.
+  function startSnapshots() {
+    stopSnapshots();
+    var bySource = {};
+    cams.forEach(function (c, i) { (bySource[c.src.id] = bySource[c.src.id] || []).push(i); });
+    var gen = snapTimer = {};
+    // Tiles with a live feed play it directly; the rest (and any live feed that errors) poll snapshots
+    cams.forEach(function (c, i) {
+      var tile = $('grid').children[i];
+      if (!c.cam.gridLive || !tile) return;
+      var img = tile.querySelector('img');
+      img.onerror = function () {
+        if (snapTimer !== gen) return;
+        CW.log('grid live ' + c.cam.name + ' failed, using snapshots');
+        c.liveFailed = true; img.onerror = null; startSnapshots();
+      };
+      if (!c.liveFailed) img.src = c.cam.gridLive;
+    });
+    Object.keys(bySource).forEach(function (sid) {
+      var list = bySource[sid].filter(function (i) { return !cams[i].cam.gridLive || cams[i].liveFailed; }), pos = 0;
+      if (!list.length) return;
+      (function tick() {
+        if (snapTimer !== gen) return;
+        var i = list[pos++ % list.length];
+        var tile = $('grid').children[i];
+        if (!tile) return;
+        CW.fetchSnapshot(cams[i].cam.snapshot).then(function (url) {
+          var img = tile.querySelector('img');
+          var old = img.src;
+          img.src = url;
+          if (old && old.indexOf('blob:') === 0) URL.revokeObjectURL(old);
+          tile.classList.remove('offline');
+        }, function (e) {
+          if (!tile.classList.contains('offline')) CW.log('snapshot ' + cams[i].cam.name + ': ' + e.message);
+          tile.classList.add('offline');
+        }).then(function () {
+          // ~1 s per tile for small walls, never faster than 250 ms per request
+          setTimeout(tick, Math.max(250, 1000 / list.length));
+        });
+      })();
+    });
+  }
+  function stopSnapshots() {
+    snapTimer = null;
+    // Close live tile streams so they don't keep downloading behind fullscreen
+    Array.prototype.forEach.call(document.querySelectorAll('#grid img'), function (img) {
+      if (img.src && img.src.indexOf('blob:') !== 0) { img.onerror = null; img.removeAttribute('src'); }
+    });
+  }
+
+  // ---------- fullscreen ----------
+  function openFull(i) {
+    full.idx = i; full.stream = 0; full.mode = 0;
+    state.last = cams[i].key; CW.save(state);
+    show('full');
+    CW.nav.set(null);
+    startFull();
+  }
+
+  function startFull() {
+    stopFull(true);
+    var c = cams[full.idx];
+    if (!c) return showGrid();
+    var stream = c.cam.streams[full.stream] || c.cam.streams[0];
+    var token = ++full.token;
+    $('full-name').textContent = c.cam.name + (c.cam.streams.length > 1 ? ' · ' + stream.label : '');
+    $('full-mode').textContent = 'connecting…';
+    showOsd();
+    var modes = stream.modes.slice(full.mode).concat(stream.modes.slice(0, full.mode));
+    var errors = [];
+    (function attempt(k) {
+      if (token !== full.token) return;
+      if (k >= modes.length) {
+        $('full-mode').textContent = 'could not play: ' + errors.join(' · ');
+        $('player').innerHTML = '';
+        return;
+      }
+      var m = modes[k];
+      $('full-mode').textContent = 'connecting (' + label(m) + ')…';
+      CW.play($('player'), m).then(function (h) {
+        if (token !== full.token) { h.stop(); return; }
+        full.handle = h;
+        full.mode = stream.modes.indexOf(m);
+        $('full-mode').textContent = label(m);
+        CW.log('playing ' + c.cam.name + ' via ' + m.kind);
+        watch(token);
+      }, function (e) {
+        CW.log(c.cam.name + ' ' + m.kind + ' failed: ' + e.message);
+        errors.push(m.kind + ': ' + e.message);
+        attempt(k + 1);
+      });
+    })(0);
+  }
+
+  // Restart the stream if a <video> stops advancing for 10 s (Wi-Fi blips, NVR restarts).
+  function watch(token) {
+    clearInterval(full.watchdog);
+    var lastT = -1, still = 0;
+    full.watchdog = setInterval(function () {
+      if (token !== full.token) return clearInterval(full.watchdog);
+      var v = $('player').querySelector('video');
+      if (!v) return;
+      if (v.currentTime === lastT) still += 2; else still = 0;
+      lastT = v.currentTime;
+      if (still >= 10) { CW.log('stream stalled, restarting'); startFull(); }
+    }, 2000);
+  }
+
+  function stopFull(keepScreen) {
+    full.token++;
+    clearInterval(full.watchdog);
+    if (full.handle) { try { full.handle.stop(); } catch (e) {} full.handle = null; }
+    if (!keepScreen) $('player').innerHTML = '';
+  }
+
+  function label(m) { return { mse: 'MSE', webrtc: 'WebRTC', mjpeg: 'MJPEG', hls: 'HLS' }[m.kind] || m.kind; }
+
+  function showOsd() {
+    var o = $('full-osd');
+    o.classList.remove('faded');
+    clearTimeout(full.osdTimer);
+    full.osdTimer = setTimeout(function () { o.classList.add('faded'); }, 4000);
+  }
+
+  // ---------- setup list ----------
+  function renderSources() {
+    var ul = $('source-list');
+    ul.innerHTML = '';
+    if (!state.sources.length) { ul.innerHTML = '<li class="muted">None yet.</li>'; return; }
+    state.sources.forEach(function (s) {
+      var l = live[s.id];
+      var li = document.createElement('li');
+      var info = document.createElement('span'); info.className = 'grow';
+      info.textContent = (s.name || s.type) + ' · ' + s.url + ' · ' +
+        (l ? (l.error ? 'error: ' + l.error : l.cams.length + ' camera(s)') : 'not connected');
+      var rm = document.createElement('button'); rm.textContent = 'Remove';
+      rm.addEventListener('click', function () { removeSource(s.id); });
+      li.appendChild(info); li.appendChild(rm);
+      ul.appendChild(li);
+    });
+  }
+
+  // ---------- diagnostics ----------
+  function runDiagnostics() {
+    var out = $('diag-log');
+    var lines = [];
+    var put = function (s) { lines.push(s); out.textContent = lines.join('\n'); if (s && s.indexOf('  ') === 0) CW.log('diag:' + s); };
+    put('Device: ' + navigator.userAgent);
+    put('WebRTC: ' + (typeof RTCPeerConnection !== 'undefined') + ' · MediaSource: ' + (typeof MediaSource !== 'undefined') +
+        ' · streaming fetch: ' + !!(window.ReadableStream && window.Response && 'body' in Response.prototype));
+    put('');
+    // Visible test player (TVs may refuse to decode into an off-screen element)
+    var box = document.createElement('div');
+    box.className = 'player';
+    box.style.cssText = 'position:absolute;right:40px;bottom:40px;left:auto;top:auto;width:640px;height:360px;z-index:5';
+    document.body.appendChild(box);
+    var chain = Promise.resolve();
+    state.sources.forEach(function (src) {
+      chain = chain.then(function () {
+        put('== ' + src.url + ' (' + (src.name || src.type) + ')');
+        var t0 = Date.now();
+        return connectSource(src).then(function (r) {
+          live[src.id] = r;
+          put('  connect + list: OK, ' + r.cams.length + ' camera(s) in ' + (Date.now() - t0) + ' ms');
+          if (r.session && r.session.cookie) put('  login kept by session cookie: yes');
+          var cam = r.cams[0];
+          if (!cam) return;
+          return CW.fetchSnapshot(cam.snapshot).then(function () { put('  snapshot (' + cam.name + '): OK'); },
+            function (e) { put('  snapshot (' + cam.name + '): FAIL ' + e.message); })
+            .then(function () {
+              var modes = cam.streams[0].modes, p = Promise.resolve();
+              modes.forEach(function (m) {
+                p = p.then(function () {
+                  var t1 = Date.now();
+                  return CW.play(box, m).then(function (h) {
+                    put('  ' + label(m) + ': OK, first frame in ' + (Date.now() - t1) + ' ms'); h.stop();
+                  }, function (e) { put('  ' + label(m) + ': FAIL ' + e.message); });
+                });
+              });
+              return p;
+            });
+        }, function (e) {
+          live[src.id] = { error: e.message, cams: [] };
+          put('  FAIL: ' + e.message);
+          if (/cookie/.test(e.message)) {
+            put('  Workaround: on a computer, log in to Frigate in a browser, copy the frigate_token cookie,');
+            put('  and paste it into this source\'s Token field (it lasts Frigate\'s auth.session_length).');
+          }
+        }).then(function () { put(''); });
+      });
+    });
+    chain.then(function () {
+      box.remove();
+      rebuildCams();
+      // Debug builds: then exercise the real fullscreen path once, as a person would
+      if (state.selftest && !CW.debugFullDone && cams.length) {
+        CW.debugFullDone = true;
+        setTimeout(function () { CW.log('debug: opening fullscreen ' + cams[0].cam.name); openFull(0); }, 1500);
+        setTimeout(function () { CW.log('debug: fullscreen shows "' + $('full-mode').textContent + '"'); }, 25000);
+      }
+      put('Recent log:');
+      CW.diag.slice(-40).forEach(put);
+    });
+  }
+
+  // ---------- keys ----------
+  function onKey(e) {
+    var k = e.keyCode;
+    var active = document.activeElement;
+    var typing = active && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
+    if (typing) {
+      // TV keyboard Done (65376) / Cancel (65385); Enter/Escape on a computer
+      if (k === 65376 || k === 65385 || k === 13 || k === 27 || k === 10009) {
+        active.blur();
+        e.preventDefault();
+      }
+      return;
+    }
+    var root = $(screen + '-screen');
+    var dir = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' }[k];
+
+    if (screen === 'full') {
+      showOsd();
+      var c = cams[full.idx];
+      if (k === 37 || k === 428) { full.idx = (full.idx - 1 + cams.length) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
+      else if (k === 39 || k === 427) { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
+      else if (k === 38 || k === 40) {
+        if (c && c.cam.streams.length > 1) { full.stream = (full.stream + (k === 38 ? 1 : c.cam.streams.length - 1)) % c.cam.streams.length; full.mode = 0; startFull(); }
+      }
+      else if (k === 13) {   // OK: try the next playback mode
+        var st = c && (c.cam.streams[full.stream] || c.cam.streams[0]);
+        if (st && st.modes.length > 1) { full.mode = (full.mode + 1) % st.modes.length; startFull(); }
+      }
+      else if (k === 10009 || k === 27 || k === 8) { state.last = c && c.key; showGrid(); }
+      else return;
+      e.preventDefault();
+      return;
+    }
+
+    if (dir) { CW.nav.move(root, dir); e.preventDefault(); return; }
+    if (k === 13) { CW.nav.activate(); e.preventDefault(); return; }
+    if (k === 403) { showSetup(); e.preventDefault(); return; }          // red (A)
+    if (k === 405) { showDiag(); e.preventDefault(); return; }           // yellow (C)
+    if (k === 10009 || k === 27 || k === 8) {
+      e.preventDefault();
+      if (screen === 'setup' || screen === 'diag') { if (cams.length || state.sources.length) showGrid(); return; }
+      try { tizen.application.getCurrentApplication().exit(); } catch (x) { /* desktop */ }
+    }
+  }
+
+  // ---------- toast ----------
+  var toastTimer;
+  function toast(msg) { var t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); }
+  function hideToast() { toastTimer = setTimeout(function () { $('toast').hidden = true; }, 300); }
+
+  // Exposed for the desktop test harness
+  CW.app = { state: function () { return state; }, cams: function () { return cams; }, openFull: openFull, showGrid: showGrid };
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
