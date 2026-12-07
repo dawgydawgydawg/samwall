@@ -167,6 +167,10 @@ apps2samsung-cli install ./Samwall-private.wgt --tv <tv-ip> --yes
 public build) seeds sources on first launch so nobody types passwords with a remote:
 `{"sources":[{"type":"frigate","url":"https://…","user":"…","pass":"…"}]}`
 
+Samsung TV app store package: `tools/build-store.sh` signs `Samwall-store.wgt` with a Tizen Studio security profile
+(`SAMWALL_PROFILE`, default `samwall-store`) holding the Samsung author and distributor certificates. Every store
+update must use the same author certificate as the first upload.
+
 ### Desktop test
 
 ```sh
@@ -175,6 +179,10 @@ node ../service/service.js &       # optional: the helper, as on the TV
 node desktop-test.mjs <nvr-url> <cred-file> [bearer|cookie] [outdir]
 ```
 Chromium runs with web security off to match a Tizen widget (no CORS for `<access origin="*">`).
+
+## Privacy
+
+Samwall collects nothing and talks only to the NVRs you enter. See [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## License
 

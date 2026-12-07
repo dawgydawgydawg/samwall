@@ -23,6 +23,8 @@ var https = require('https');
 var net = require('net');
 var tls = require('tls');
 var urlLib = require('url');
+var fs = require('fs');
+var pathLib = require('path');
 
 var PORT = 8095, DEBUG_PORT = 8096;
 var server = null, debugServer = null;
@@ -161,8 +163,13 @@ function upgrade(req, socket, head) {
   socket.on('end', close());
 }
 
-function startDebug() {
-  if (debugServer) return;
+// The LAN log listener exists only in private builds (they carry provision.json). The store build never opens it.
+var PRIVATE_BUILD = (function () {
+  try { return fs.existsSync(pathLib.join(__dirname, '..', 'provision.json')); } catch (e) { return false; }
+})();
+
+function startDebug(force) {
+  if (debugServer || !(PRIVATE_BUILD || force)) return;
   debugServer = http.createServer(function (req, res) {
     if (req.url.split('?')[0] !== '/log') { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -190,4 +197,4 @@ module.exports.onExit = function () {
 };
 
 // Run on a computer for testing: node service/service.js [--debug]
-if (require.main === module) { module.exports.onStart(); if (process.argv.indexOf('--debug') > 0) startDebug(); }
+if (require.main === module) { module.exports.onStart(); if (process.argv.indexOf('--debug') > 0) startDebug(true); }
