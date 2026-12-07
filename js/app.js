@@ -31,6 +31,9 @@
     $('diag-back').addEventListener('click', function () { show(prevScreen && prevScreen !== 'diag' ? prevScreen : 'grid'); });
     document.addEventListener('keydown', onKey, true);
     document.addEventListener('click', userActive, true);   // pointer/mouse counts as activity too
+    document.addEventListener('visibilitychange', onVisibility);   // TV multitasking: pause when hidden
+    window.addEventListener('offline', onNetwork);
+    window.addEventListener('online', onNetwork);
     CW.log('Samwall start · ' + navigator.userAgent);
     provision().then(function () {
       if (state.debug) {
@@ -65,8 +68,8 @@
 
   function registerKeys() {
     try {
-      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
-        'ChannelUp', 'ChannelDown', 'MediaPlayPause', 'MediaPlay', 'MediaPause']);
+      // Only the keys Samwall uses: A (red) Sources, C (yellow) Diagnostics, CH +/- camera in fullscreen
+      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF2Yellow', 'ChannelUp', 'ChannelDown']);
     } catch (e) { /* not on a TV */ }
   }
 
@@ -554,6 +557,46 @@
       e.preventDefault();
       if (screen === 'setup' || screen === 'diag') { if (cams.length || state.sources.length) showGrid(); return; }
       try { tizen.application.getCurrentApplication().exit(); } catch (x) { /* desktop */ }
+    }
+  }
+
+  // ---------- lifecycle ----------
+  // Samsung TV multitasking: when the app goes to the background (Home, another app, source change) stop every
+  // stream and timer; when it comes back, pick up on the same screen with fresh pictures.
+  var paused = null;
+  function onVisibility() {
+    if (document.hidden) {
+      if (paused) return;
+      paused = screen || 'none';
+      stopCycle(); clearTimeout(care.idle);
+      if (screen === 'grid') stopSnapshots();
+      if (screen === 'full') stopFull();
+      CW.log('app hidden: streams paused');
+    } else if (paused) {
+      var was = paused; paused = null;
+      CW.log('app visible again: resuming ' + was);
+      if (was === 'grid') showGrid();
+      else if (was === 'full') startFull();
+      armIdle();
+    }
+  }
+
+  // Network lost / back: say so plainly, and reconnect everything when it returns.
+  var netDown = false;
+  function onNetwork() {
+    if (navigator.onLine === false) {
+      if (netDown) return;
+      netDown = true;
+      CW.log('network disconnected');
+      toast('Network disconnected. Check the TV\'s network connection; Samwall reconnects by itself.');
+    } else if (netDown) {
+      netDown = false;
+      CW.log('network back: reconnecting');
+      if (!state.sources.length) { hideToast(); return; }
+      connectAll().then(function () {
+        hideToast();
+        if (screen === 'grid') showGrid(); else if (screen === 'full') startFull();
+      });
     }
   }
 
