@@ -104,6 +104,8 @@
         var ping = function () {
           return fetch(SVC + '/ping', { cache: 'no-store' }).then(function (r) { return r.ok; }).catch(function () { return false; });
         };
+        // Store edition: Samsung allows services only to partners, so there is none to start.
+        if (window.CW_EDITION === 'store') { CW.log('store edition: no helper service'); return resolve(false); }
         ping().then(function (up) {
           if (up) return resolve(true);
           if (typeof tizen === 'undefined') return resolve(false);
