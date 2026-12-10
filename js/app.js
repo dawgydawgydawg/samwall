@@ -689,7 +689,9 @@
     if (screen === 'grid') {
       var hidden = !chromeShown();
       showChrome();
-      if (hidden) { e.preventDefault(); return; }       // first press only shows the menu and names
+      // First press only shows the menu and names. Return/Back keeps its normal job (closes Samwall on the grid),
+      // as Samsung requires for the top screen.
+      if (hidden && k !== 10009 && k !== 27 && k !== 8) { e.preventDefault(); return; }
     }
     var root = $(screen + '-screen');
     var dir = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' }[k];
