@@ -12,7 +12,7 @@
 html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--bg); color: var(--text);
   font: 28px/1.35 "Samsung One", "SamsungOne", Roboto, "Segoe UI", sans-serif; }
 [hidden] { display: none !important; }
-.screen { position: absolute; inset: 0; }
+.screen { position: absolute; inset: 0; transform: translate(var(--shift-x, 0px), var(--shift-y, 0px)); transition: transform 3s; }
 .muted { color: var(--muted); }
 h1 { font-size: 40px; margin: 0; }
 h2 { font-size: 32px; margin: 32px 0 12px; }

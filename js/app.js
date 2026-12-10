@@ -16,11 +16,19 @@
   var IDLE_MS = 60000;
   var CARE_DEFAULT = 30;              // seconds per camera; 0 = off
   var care = { idle: null, cycle: null, cycling: false };
+  // While cycling, the TV's own screen saver is held off (the picture changes anyway), and every screen
+  // drifts a few pixels around a small orbit so static text (names, buttons) never sits on the same pixels.
+  var SHIFT_MS = 2 * 60 * 1000;
+  var SHIFT_ORBIT = [[0, 0], [4, 0], [4, 4], [0, 4], [-4, 4], [-4, 0], [-4, -4], [0, -4], [4, -4]];
+  // Every NVR is asked for its camera list this often, so cameras added or removed there show up by themselves.
+  // Adapters with short-lived logins (Home Assistant, ZoneMinder) ask sooner via their own refreshMs.
+  var CAM_POLL_MS = 5 * 60 * 1000;
 
   // ---------- startup ----------
   function init() {
     registerKeys();
     CW.service.start();
+    startPixelShift();
     var sel = $('type-select');
     CW.adapters.forEach(function (a) {
       var o = document.createElement('option'); o.value = a.id; o.textContent = a.name; sel.appendChild(o);
@@ -84,14 +92,17 @@
       });
     })).then(function () {
       rebuildCams();
-      state.sources.forEach(function (src) {
-        var l = live[src.id];
-        if (l && l.adapter && l.adapter.refreshMs) {
-          refreshTimers.push(setInterval(function () { relist(src); }, l.adapter.refreshMs));
-        }
-      });
+      state.sources.forEach(function (src) { pollSource(src); });
       hideToast();
     });
+  }
+
+  // Re-read a source's camera list every CAM_POLL_MS (sooner if its login expires sooner). A source that
+  // failed keeps being retried the same way, so an NVR that was down at start joins once it is back.
+  function pollSource(src) {
+    var l = live[src.id];
+    var every = Math.min(CAM_POLL_MS, (l && l.adapter && l.adapter.refreshMs) || CAM_POLL_MS);
+    refreshTimers.push(setInterval(function () { if (!paused) relist(src); }, every));
   }
 
   // Direct first; if the NVR can't be reached from the page (self-signed TLS, no CORS) and the on-TV
@@ -123,8 +134,31 @@
   }
 
   function relist(src) {
-    connectSource(src).then(function (r) { live[src.id] = r; rebuildCams(); if (screen === 'grid') renderGrid(); })
-      .catch(function (e) { CW.log('refresh ' + src.url + ': ' + e.message); });
+    return connectSource(src).then(function (r) {
+      if (state.sources.indexOf(src) < 0) return;          // removed meanwhile
+      var before = cams.map(function (c) { return c.key; });
+      var wasBad = !!(live[src.id] && live[src.id].error);
+      var onScreen = cams[full.idx] && cams[full.idx].key;
+      live[src.id] = r;
+      rebuildCams();
+      var after = cams.map(function (c) { return c.key; });
+      // Fullscreen (and cycling) stays on the same camera even if others were added or removed before it
+      var i = after.indexOf(onScreen);
+      full.idx = i >= 0 ? i : Math.min(full.idx, Math.max(0, cams.length - 1));
+      var added = cams.filter(function (c) { return before.indexOf(c.key) < 0; });
+      var gone = before.filter(function (k) { return after.indexOf(k) < 0; });
+      if (!added.length && !gone.length && !wasBad) return;
+      CW.log((src.name || src.url) + ': camera list changed, +' + added.length + ' -' + gone.length);
+      if (added.length || gone.length) {
+        toast(added.length ? 'New camera' + (added.length > 1 ? 's' : '') + ': ' + added.map(function (c) { return c.cam.name; }).join(', ')
+                           : gone.length + ' camera' + (gone.length > 1 ? 's' : '') + ' removed on ' + (src.name || src.url));
+        toastTimer = setTimeout(function () { $('toast').hidden = true; }, 6000);
+      }
+      if (screen === 'grid') renderGrid();
+    }).catch(function (e) {
+      CW.log('refresh ' + src.url + ': ' + e.message);
+      if (live[src.id] && !live[src.id].adapter) live[src.id].error = e.message;
+    });
   }
 
   // Fetch the front page once, then ask each adapter whether it recognises it.
@@ -146,10 +180,15 @@
   }
 
   function rebuildCams() {
+    var failed = {};
+    cams.forEach(function (c) { if (c.liveFailed) failed[c.key] = true; });
     cams = [];
     state.sources.forEach(function (src) {
       var l = live[src.id];
-      (l && l.cams || []).forEach(function (cam) { cams.push({ src: src, cam: cam, key: src.id + ':' + cam.id }); });
+      (l && l.cams || []).forEach(function (cam) {
+        var key = src.id + ':' + cam.id;
+        cams.push({ src: src, cam: cam, key: key, liveFailed: !!failed[key] });
+      });
     });
   }
 
@@ -172,7 +211,7 @@
       state.sources.push(src);
       CW.save(state);
       live[src.id] = r;
-      if (r.adapter.refreshMs) refreshTimers.push(setInterval(function () { relist(src); }, r.adapter.refreshMs));
+      pollSource(src);
       rebuildCams();
       msg.className = 'msg good';
       msg.textContent = r.adapter.name + ': found ' + r.cams.length + ' camera(s).';
@@ -229,6 +268,7 @@
   function startCycle() {
     if (!cams.length || (screen !== 'grid' && screen !== 'full')) return;
     care.cycling = true;
+    CW.screenSaver(false);
     CW.log('screen care: cycling cameras every ' + careSec() + ' s');
     var next = function () { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); };
     if (screen !== 'full') {
@@ -242,6 +282,17 @@
     if (!care.cycling) return;
     care.cycling = false;
     clearInterval(care.cycle);
+    CW.screenSaver(true);     // someone is using the remote; the TV's normal rules apply again
+  }
+
+  // Walk every screen around SHIFT_ORBIT, one step every SHIFT_MS, slowly (3 s transition) so nobody notices.
+  function startPixelShift() {
+    var step = 0;
+    setInterval(function () {
+      step = (step + 1) % SHIFT_ORBIT.length;
+      document.body.style.setProperty('--shift-x', SHIFT_ORBIT[step][0] + 'px');
+      document.body.style.setProperty('--shift-y', SHIFT_ORBIT[step][1] + 'px');
+    }, SHIFT_MS);
   }
 
   // Any remote press or click ends cycling (the key still does its normal job) and restarts the idle wait.
@@ -578,6 +629,7 @@
       if (was === 'grid') showGrid();
       else if (was === 'full') startFull();
       armIdle();
+      state.sources.forEach(function (src) { relist(src); });   // polls were skipped while hidden
     }
   }
 

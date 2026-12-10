@@ -20,7 +20,8 @@ Samwall is a free app for Samsung smart TVs. Tell it where your camera recorder 
 - **Full screen in one press:** highlight a camera and press OK. Use ◀ ▶ to flip to the next camera, Back to return to the grid.
 - **Works with what you have:** Frigate, Blue Iris, Agent DVR / iSpy, go2rtc, Shinobi, ZoneMinder and Home Assistant (details [below](#supported-nvrs)).
 - **Set up once:** it remembers your NVRs, and it can show cameras from several NVRs together.
-- **Kind to OLED screens:** after a minute without a button press it goes full screen and moves through the cameras, so nothing sits still long enough to mark the panel. Choose 15 s, 30 s or 60 s per camera, or off, with the **Screen care** button at the top of the grid.
+- **Kind to OLED screens:** after a minute without a button press it goes full screen and moves through all your cameras, so nothing sits still long enough to mark the panel. While it does, the TV's own screen saver stays away (the picture keeps changing anyway), and the whole picture drifts a few pixels every couple of minutes. Choose 15 s, 30 s or 60 s per camera, or off, with the **Screen care** button at the top of the grid. With it off, the TV's screen saver works as normal.
+- **Keeps up with your NVR:** cameras you add or remove on the NVR show up on the TV within five minutes, no restart needed.
 - **Stays private:** your logins stay on the TV, and video goes from the NVR to the TV without leaving your network.
 
 ## Get it on your TV in 3 steps
@@ -148,7 +149,13 @@ also buttons at the top of the grid.
 Screen care (OLED): after 60 s without a key press on the grid or a camera, the app opens fullscreen and steps to
 the next camera every `careSec` seconds (default 30, saved with the sources; the grid's **Screen care** button
 steps 30 → 60 → 15 → off). Any key stops it and restarts the 60 s wait. The fullscreen name bar fades after 4 s
-and is drawn a few pixels off each time it appears.
+and is drawn a few pixels off each time it appears. While cycling, the app turns the TV's screen saver off with
+`webapis.appcommon.setScreenSaver` and back on at the next key press, so the TV's normal rules apply whenever
+someone is using it. Every screen also walks a ±4 px orbit, one step every 2 minutes.
+
+Camera lists: every source is re-read every 5 minutes (sooner for Home Assistant and ZoneMinder, whose logins
+expire). New and removed cameras show up with a short notice; fullscreen and cycling stay on the camera being
+shown. A source that was down at start is retried the same way.
 
 ### Debugging on the TV
 

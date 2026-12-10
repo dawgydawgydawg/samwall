@@ -19,6 +19,21 @@
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
   };
 
+  // ---- Samsung screen saver ----
+  // On: the TV's own screen saver may start after its idle time (Settings > General > System Manager > Time > Screen saver).
+  // Off: Samwall promises to keep the picture moving itself (screen care cycling + pixel shift).
+  var saverState = null;
+  CW.screenSaver = function (on) {
+    if (saverState === on) return;
+    saverState = on;
+    try {
+      var ac = webapis.appcommon;
+      ac.setScreenSaver(on ? ac.AppCommonScreenSaverState.SCREEN_SAVER_ON : ac.AppCommonScreenSaverState.SCREEN_SAVER_OFF,
+        function () { CW.log('TV screen saver ' + (on ? 'allowed' : 'held off')); },
+        function (e) { CW.log('TV screen saver ' + (on ? 'on' : 'off') + ' failed: ' + (e && (e.name || e.message))); });
+    } catch (e) { /* not on a Samsung TV */ }
+  };
+
   // ---- URLs ----
   CW.trimBase = function (url) {
     url = String(url || '').trim();
