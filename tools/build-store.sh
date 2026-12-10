@@ -10,6 +10,7 @@ PROFILE=${SAMWALL_PROFILE:-samwall-store}
 if [ -e provision.json ]; then echo "provision.json present: refusing to build a store package next to it" >&2; exit 1; fi
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/samwall-store.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
+sh tools/version.sh
 cp -r config.xml index.html icon.png css js "$STAGE"/
 # Store edition: Samsung allows <tizen:service> only to partners, so the helper service, the privilege used to start it
 # and the service files are left out, and the app is told it runs without them.
