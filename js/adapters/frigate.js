@@ -1,7 +1,8 @@
 /* Frigate NVR (0.14+ with its own login on port 8971, or 0.13-/port 5000 without login).
  * Tested against Frigate 0.18.2.
- *   login   POST /api/login {user,password}  -> JWT in an HTTP-only cookie (app can't read it, but the
- *           device's cookie jar sends it back), or paste a JWT as the token to use a Bearer header.
+ *   login   POST /api/login {user,password}  -> JWT in an HTTP-only cookie: the on-TV helper reads it (full edition).
+ *           Without the helper (store edition): HTTP basic auth (Frigate behind a reverse proxy), then the
+ *           device's cookie jar, or paste a JWT as the token to use a Bearer header.
  *   list    GET  /api/config  -> cameras{name: {enabled, live.streams, ui.order}}
  *   video   WS   /live/mse/api/ws?src=<stream>     (go2rtc MSE; only via the on-TV helper, which adds the token)
  *           POST /api/go2rtc/webrtc?src=<stream>   (go2rtc WebRTC, full resolution)
@@ -52,9 +53,25 @@
         return CW.service.setAuth(s.real, { Authorization: headers.Authorization, 'X-CSRF-TOKEN': '1' })
           .then(tryConfig).then(function (cfg) { s.config = cfg; return s; });
       }, function (e) {
-        CW.log('frigate: helper login unavailable (' + e.message + '), trying cookie login');
-        return cookieLogin();
+        CW.log('frigate: helper login unavailable (' + e.message + '), trying basic auth, then cookie login');
+        return basicLogin().catch(function () { return cookieLogin(); }).catch(function (e2) {
+          if (window.CW_EDITION === 'store' && /cookie|HTTP 4/.test(e2.message)) {
+            throw new Error('This Frigate needs its own login, which only the sideloaded Samwall can do. ' +
+              'Use Frigate\'s port 5000 or go2rtc (port 1984) on your network, or a reverse proxy with basic auth.');
+          }
+          throw e2;
+        });
       });
+
+      // Frigate behind a reverse proxy with HTTP basic auth (or port 5000 behind one): send the login with every request.
+      function basicLogin() {
+        var h = Object.assign({}, headers, { Authorization: 'Basic ' + btoa(unescape(encodeURIComponent(src.user + ':' + (src.pass || '')))) });
+        return CW.json(base + '/api/config', { headers: h }).then(function (cfg) {
+          CW.log('frigate: basic auth ok');
+          headers.Authorization = h.Authorization;
+          s.config = cfg; return s;
+        });
+      }
 
       function cookieLogin() {
       return CW.postJson(base + '/api/login', { user: src.user, password: src.pass || '' }, headers)

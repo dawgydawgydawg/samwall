@@ -112,6 +112,19 @@ file in `js/adapters/`; the header comment lists the exact endpoints it uses.
 Plain RTSP/ONVIF cameras with no NVR are out of scope: a TV web app can't play RTSP or run ONVIF discovery.
 Put go2rtc in front of them and use the go2rtc adapter.
 
+## Store version vs. sideloaded version
+
+Samsung lets only partner companies ship a background service, so the version in the Samsung TV app store has
+no helper service. Compared with the sideloaded build from this page, the store version:
+
+- **can't use Frigate's own login (port 8971).** Frigate keeps its login in a cookie a TV app can't read.
+  Use one of these instead: Frigate's port 5000 on your home network (no login), go2rtc (port 1984), or Frigate behind
+  a reverse proxy with basic auth (Samwall sends the user and password with every request).
+- **can't open NVRs with self-signed HTTPS certificates.** Use http on your network or a real certificate.
+- shows grid tiles as snapshots refreshed every few seconds, not low-fps live tiles. Fullscreen uses WebRTC.
+
+Everything else (all NVR types, fullscreen, Screen care, Diagnostics) is the same.
+
 ## Frigate notes
 
 - Use a **viewer** account (Frigate Settings → Users).
@@ -181,7 +194,9 @@ public build) seeds sources on first launch so nobody types passwords with a rem
 
 Samsung TV app store package: `tools/build-store.sh` signs `Samwall-store.wgt` with a Tizen Studio security profile
 (`SAMWALL_PROFILE`, default `samwall-store`) holding the Samsung author and distributor certificates. Every store
-update must use the same author certificate as the first upload.
+update must use the same author certificate as the first upload. The store package leaves out the helper service
+(`<tizen:service>`, the `web.service` feature, the `application.launch` privilege and `service/`) and sets
+`js/edition.js` to `store`, because Samsung's pre-test rejects services from non-partner sellers.
 
 ### Desktop test
 
