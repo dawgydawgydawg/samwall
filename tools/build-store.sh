@@ -10,6 +10,7 @@ PROFILE=${SAMWALL_PROFILE:-samwall-store}
 if [ -e provision.json ]; then echo "provision.json present: refusing to build a store package next to it" >&2; exit 1; fi
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/samwall-store.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
+sh tools/version.sh
 cp -r config.xml index.html icon.png css js service "$STAGE"/
 "$TIZEN" package -t wgt -s "$PROFILE" -- "$STAGE" >/dev/null
 mv "$STAGE"/*.wgt Samwall-store.wgt

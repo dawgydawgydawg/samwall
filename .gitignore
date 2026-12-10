@@ -2,3 +2,4 @@ provision.json
 *.wgt
 tools/node_modules/
 build/
+js/version.js

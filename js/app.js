@@ -44,11 +44,12 @@
     $('diag-run').addEventListener('click', runDiagnostics);
     $('diag-back').addEventListener('click', function () { show(prevScreen && prevScreen !== 'diag' ? prevScreen : 'grid'); });
     document.addEventListener('keydown', onKey, true);
-    document.addEventListener('click', userActive, true);   // pointer/mouse counts as activity too
+    document.addEventListener('click', function () { userActive(); if (screen === 'grid') showChrome(); }, true);   // pointer/mouse counts too
     document.addEventListener('visibilitychange', onVisibility);   // TV multitasking: pause when hidden
     window.addEventListener('offline', onNetwork);
     window.addEventListener('online', onNetwork);
-    CW.log('Samwall start · ' + navigator.userAgent);
+    $('build-info').textContent = buildLabel();
+    CW.log('Samwall ' + buildLabel() + ' start · ' + navigator.userAgent);
     provision().then(function () {
       if (state.debug) {
         // Private debug build: log readable on the LAN at http://<tv>:8096/log, self-test once connected
@@ -248,6 +249,37 @@
     armIdle();
   }
 
+  // ---------- version ----------
+  // js/version.js is written by tools/build.sh (version from config.xml + git commit); the installed app's own
+  // version is the fallback.
+  function buildLabel() {
+    var b = window.CW_BUILD;
+    if (b) return 'v' + b.version + (b.commit ? ' · build ' + b.commit : '');
+    try { return 'v' + tizen.application.getCurrentApplication().appInfo.version; } catch (e) { return 'dev'; }
+  }
+
+  // ---------- grid chrome ----------
+  // The grid opens clean: just the cameras. Any key shows the bar and the camera names (that first press does
+  // nothing else), and they hide again after CHROME_MS without a key.
+  var CHROME_MS = 10000, chromeTimer = null;
+  function chromeShown() { return !$('grid-screen').classList.contains('chrome-hidden'); }
+  function showChrome() {
+    $('grid-screen').classList.remove('chrome-hidden');
+    clearTimeout(chromeTimer);
+    chromeTimer = setTimeout(hideChrome, CHROME_MS);
+  }
+  function hideChrome() {
+    clearTimeout(chromeTimer);
+    var a = document.activeElement;
+    if (a && a.closest && a.closest('#grid-screen .bar')) a.blur();
+    $('grid-screen').classList.add('chrome-hidden');
+    // Back on a tile, so the next reveal does not land on a bar button nobody saw
+    if (screen === 'grid' && CW.nav.get() && CW.nav.get().tagName === 'BUTTON') {
+      var i = cams.findIndex(function (c) { return c.key === state.last; });
+      CW.nav.set($('grid').children[i >= 0 ? i : 0] || CW.nav.get());
+    }
+  }
+
   // ---------- screen care (OLED) ----------
   function careSec() { return typeof state.careSec === 'number' ? state.careSec : CARE_DEFAULT; }
 
@@ -331,8 +363,10 @@
 
   function showGrid() {
     if (!cams.length && !state.sources.length) return showSetup();
+    var fromScreen = screen;
     show('grid');
     renderGrid();
+    if (fromScreen && fromScreen !== 'grid') showChrome(); else if (!fromScreen) hideChrome();
   }
 
   function showDiag() {
@@ -358,12 +392,10 @@
     var bad = state.sources.filter(function (s) { return live[s.id] && live[s.id].error; });
     $('grid-status').textContent = cams.length + ' camera' + (cams.length === 1 ? '' : 's') +
       (bad.length ? ' · ' + bad.length + ' source(s) failed: ' + bad.map(function (s) { return live[s.id].error; }).join('; ') : '');
-    var n = cams.length;
-    var cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
-    var rows = Math.max(1, Math.ceil(n / cols));
-    grid.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
-    grid.style.gridTemplateRows = 'repeat(' + Math.min(rows, 4) + ', 1fr)';
-    grid.style.overflowY = rows > 4 ? 'auto' : 'hidden';
+    var fit = fitGrid(cams.length, 1920 - 16, 1080 - 16, 8);
+    grid.style.gridTemplateColumns = 'repeat(' + fit.cols + ', 1fr)';
+    grid.style.gridTemplateRows = 'repeat(' + fit.rows + ', 1fr)';
+    grid.style.overflowY = 'hidden';
     cams.forEach(function (c, i) {
       var t = document.createElement('div');
       t.className = 'tile';
@@ -379,6 +411,18 @@
     var lastIdx = cams.findIndex(function (c) { return c.key === state.last; });
     CW.nav.set(grid.children[lastIdx >= 0 ? lastIdx : 0] || bar.querySelector('button'));
     startSnapshots();
+  }
+
+  // Columns x rows that make n 16:9 pictures as large as possible in w x h (every camera on screen, no scrolling).
+  function fitGrid(n, w, h, gap) {
+    var best = { cols: 1, rows: 1, size: 0 };
+    for (var c = 1; c <= Math.max(1, n); c++) {
+      var r = Math.ceil(Math.max(1, n) / c);
+      var tw = (w - (c - 1) * gap) / c, th = (h - (r - 1) * gap) / r;
+      var size = Math.min(tw / 16, th / 9);              // picture scale that fits the tile
+      if (size > best.size + 1e-9) best = { cols: c, rows: r, size: size };
+    }
+    return best;
   }
 
   // One snapshot request at a time per source, round-robin over its tiles.
@@ -641,6 +685,11 @@
         e.preventDefault();
       }
       return;
+    }
+    if (screen === 'grid') {
+      var hidden = !chromeShown();
+      showChrome();
+      if (hidden) { e.preventDefault(); return; }       // first press only shows the menu and names
     }
     var root = $(screen + '-screen');
     var dir = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' }[k];

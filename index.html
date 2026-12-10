@@ -6,12 +6,13 @@
 <title>Samwall</title>
 <link rel="stylesheet" href="css/app.css">
 <script src="$WEBAPIS/webapis/webapis.js"></script>
+<script src="js/version.js"></script>
 </head>
 <body>
   <!-- Grid of all cameras from every connected NVR -->
-  <section id="grid-screen" class="screen" hidden>
+  <section id="grid-screen" class="screen chrome-hidden" hidden>
     <header class="bar">
-      <h1>Samwall</h1>
+      <div class="brand"><h1>Samwall</h1><div id="build-info"></div></div>
       <span id="grid-status" class="muted"></span>
       <span class="hint">OK: fullscreen · <b class="key red">A</b> sources · <b class="key yellow">C</b> diagnostics</span>
     </header>
