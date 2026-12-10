@@ -9,13 +9,19 @@
   var cams = [];                     // flat [{ src, cam }]
   var screen = null, prevScreen = null;
   var snapTimer = null, refreshTimers = [];
-  var full = { idx: 0, stream: 0, mode: 0, handle: null, token: 0, osdTimer: null, watchdog: null };
+  var full = { idx: 0, stream: 0, mode: 0, handle: null, token: 0, osdTimer: null, watchdog: null, zoom: null };
 
   // Screen care for OLED TVs: after IDLE_MS without a remote press on the grid or a camera, go fullscreen
   // and move to the next camera every state.careSec seconds, so nothing stays on screen for long.
   var IDLE_MS = 60000;
   var CARE_DEFAULT = 30;              // seconds per camera; 0 = off
-  var care = { idle: null, cycle: null, cycling: false };
+  var care = { idle: null, cycle: null, cycling: false, saver: null };
+  // The TV turns its own screen saver back on by itself (seen on a 2023 S90C: once after every stream change),
+  // so while cycling Samwall says "off" again after every camera change and every SAVER_MS.
+  var SAVER_MS = 20000;
+  // Zoomed in, someone is studying the picture: wait longer before screen care takes over again.
+  var IDLE_ZOOM_MS = 5 * 60 * 1000;
+  var ZOOM_STEPS = [1, 1.5, 2, 3, 4];
   // While cycling, the TV's own screen saver is held off (the picture changes anyway), and every screen
   // drifts a few pixels around a small orbit so static text (names, buttons) never sits on the same pixels.
   var SHIFT_MS = 2 * 60 * 1000;
@@ -246,7 +252,17 @@
   function careSec() { return typeof state.careSec === 'number' ? state.careSec : CARE_DEFAULT; }
 
   var CARE_STEPS = [30, 60, 15, 0];
-  function careLabel() { return 'Screen care: ' + (careSec() ? careSec() + ' s' : 'off'); }
+  function careLabel() { return 'Screen care ' + (careSec() ? careSec() + ' s' : 'off'); }
+  function namesLabel() { return 'Names ' + (state.careNames ? 'on' : 'off'); }
+
+  // Grid button: show the camera name bar on each change while cycling (off by default: just the picture)
+  function toggleNames() {
+    state.careNames = !state.careNames;
+    CW.save(state);
+    $('names-btn').textContent = namesLabel();
+    toast(state.careNames ? 'While cycling, each camera shows its name for a few seconds' : 'While cycling, just the picture: no camera names');
+    toastTimer = setTimeout(function () { $('toast').hidden = true; }, 4000);
+  }
 
   // Grid button: each OK steps 30 s -> 60 s -> 15 s -> off -> 30 s ...
   function stepCare() {
@@ -262,15 +278,18 @@
   function armIdle() {
     clearTimeout(care.idle);
     if (care.cycling || !careSec() || (screen !== 'grid' && screen !== 'full')) return;
-    care.idle = setTimeout(startCycle, IDLE_MS);
+    care.idle = setTimeout(startCycle, full.zoom && screen === 'full' ? IDLE_ZOOM_MS : IDLE_MS);
   }
 
   function startCycle() {
     if (!cams.length || (screen !== 'grid' && screen !== 'full')) return;
     care.cycling = true;
+    setZoom(null);
     CW.screenSaver(false);
+    clearInterval(care.saver);
+    care.saver = setInterval(function () { CW.screenSaver(false); }, SAVER_MS);
     CW.log('screen care: cycling cameras every ' + careSec() + ' s');
-    var next = function () { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); };
+    var next = nextCam;
     if (screen !== 'full') {
       var i = cams.findIndex(function (c) { return c.key === state.last; });
       openFull(i >= 0 ? i : 0);
@@ -278,10 +297,13 @@
     if (cams.length > 1) care.cycle = setInterval(next, careSec() * 1000);
   }
 
+  function nextCam() { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
+
   function stopCycle() {
     if (!care.cycling) return;
     care.cycling = false;
     clearInterval(care.cycle);
+    clearInterval(care.saver);
     CW.screenSaver(true);     // someone is using the remote; the TV's normal rules apply again
   }
 
@@ -326,7 +348,7 @@
     var bar = document.querySelector('#grid-screen .bar');
     if (!bar.querySelector('button')) {
       [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }],
-       [careLabel(), stepCare, 'care-btn']]
+       [careLabel(), stepCare, 'care-btn'], [namesLabel(), toggleNames, 'names-btn']]
         .forEach(function (b) {
           var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]);
           if (b[2]) el.id = b[2];
@@ -426,7 +448,8 @@
     var token = ++full.token;
     $('full-name').textContent = c.cam.name + (c.cam.streams.length > 1 ? ' · ' + stream.label : '');
     $('full-mode').textContent = 'connecting…';
-    showOsd();
+    setZoom(null);
+    if (!care.cycling || state.careNames) showOsd(); else hideOsd();
     var modes = stream.modes.slice(full.mode).concat(stream.modes.slice(0, full.mode));
     var errors = [];
     (function attempt(k) {
@@ -434,6 +457,7 @@
       if (k >= modes.length) {
         $('full-mode').textContent = 'could not play: ' + errors.join(' · ');
         $('player').innerHTML = '';
+        if (care.cycling && cams.length > 1) setTimeout(function () { if (token === full.token && care.cycling) nextCam(); }, 3000);
         return;
       }
       var m = modes[k];
@@ -443,6 +467,7 @@
         full.handle = h;
         full.mode = stream.modes.indexOf(m);
         $('full-mode').textContent = label(m);
+        if (care.cycling) CW.screenSaver(false);   // the TV re-enables its screen saver when a stream stops
         CW.log('playing ' + c.cam.name + ' via ' + m.kind);
         watch(token);
       }, function (e) {
@@ -475,6 +500,44 @@
   }
 
   function label(m) { return { mse: 'MSE', webrtc: 'WebRTC', mjpeg: 'MJPEG', hls: 'HLS' }[m.kind] || m.kind; }
+
+  function hideOsd() { clearTimeout(full.osdTimer); $('full-osd').classList.add('faded'); }
+
+  // ---------- zoom (fullscreen) ----------
+  // ▲ starts zoom; then ▲ ▼ zoom in/out, ◀ ▶ pan sideways, CH +/- pan up/down; OK or Back leaves zoom.
+  function setZoom(z) {
+    full.zoom = z && z.level > 1 ? z : (z ? { level: 1, x: 0, y: 0 } : null);
+    var p = $('player');
+    if (!full.zoom || full.zoom.level === 1) p.style.transform = '';
+    else {
+      var lim = (1 - 1 / full.zoom.level) * 50;          // % of the picture that can move off screen each way
+      full.zoom.x = Math.max(-lim, Math.min(lim, full.zoom.x));
+      full.zoom.y = Math.max(-lim, Math.min(lim, full.zoom.y));
+      p.style.transform = 'scale(' + full.zoom.level + ') translate(' + full.zoom.x + '%,' + full.zoom.y + '%)';
+    }
+    if (full.zoom) {
+      $('full-zoom').hidden = false;
+      $('full-zoom').textContent = 'Zoom ' + full.zoom.level + '×';
+      $('full-hint').textContent = '▲ ▼ zoom · ◀ ▶ CH+/- move · OK or Back: done';
+    } else {
+      $('full-zoom').hidden = true;
+      $('full-hint').textContent = '◀ ▶ camera · ▲ zoom · ▼ stream · Back: grid';
+    }
+  }
+
+  function zoomKey(k) {
+    var z = full.zoom, i = ZOOM_STEPS.indexOf(z.level), step = 25 / z.level;
+    if (k === 38) z.level = ZOOM_STEPS[Math.min(i + 1, ZOOM_STEPS.length - 1)];
+    else if (k === 40) z.level = ZOOM_STEPS[Math.max(i - 1, 0)];
+    else if (k === 37) z.x += step;
+    else if (k === 39) z.x -= step;
+    else if (k === 427) z.y += step;        // CH+: look further up
+    else if (k === 428) z.y -= step;        // CH-: look further down
+    else if (k === 13 || k === 10009 || k === 27 || k === 8) { setZoom(null); return true; }
+    else return false;
+    setZoom(z);
+    return true;
+  }
 
   function showOsd() {
     var o = $('full-osd');
@@ -585,10 +648,12 @@
     if (screen === 'full') {
       showOsd();
       var c = cams[full.idx];
+      if (full.zoom) { if (zoomKey(k)) e.preventDefault(); return; }
       if (k === 37 || k === 428) { full.idx = (full.idx - 1 + cams.length) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
       else if (k === 39 || k === 427) { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
-      else if (k === 38 || k === 40) {
-        if (c && c.cam.streams.length > 1) { full.stream = (full.stream + (k === 38 ? 1 : c.cam.streams.length - 1)) % c.cam.streams.length; full.mode = 0; startFull(); }
+      else if (k === 38) { setZoom({ level: 1, x: 0, y: 0 }); zoomKey(38); }
+      else if (k === 40) {
+        if (c && c.cam.streams.length > 1) { full.stream = (full.stream + 1) % c.cam.streams.length; full.mode = 0; startFull(); }
       }
       else if (k === 13) {   // OK: try the next playback mode
         var st = c && (c.cam.streams[full.stream] || c.cam.streams[0]);
