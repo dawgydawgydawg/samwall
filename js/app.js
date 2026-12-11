@@ -69,6 +69,8 @@
         if (!p) return;
         state.debug = !!p.debug;               // follows the installed build every launch
         state.selftest = !!p.selftest;         // debug builds: run Diagnostics + one fullscreen on launch
+        if (p.layout && !state.layout) state.layout = p.layout;     // optional seeds: 'feature' or 'grid'
+        if (p.feature && !state.feature) state.feature = p.feature; // camera id (or source:camera key) shown big
         if (state.sources.length || !p.sources) { CW.save(state); return; }
         p.sources.forEach(function (s, i) {
           s.id = s.id || ('p' + i);
@@ -83,8 +85,9 @@
 
   function registerKeys() {
     try {
-      // Only the keys Samwall uses: A (red) Sources, C (yellow) Diagnostics, CH +/- camera in fullscreen
-      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF2Yellow', 'ChannelUp', 'ChannelDown']);
+      // Only the keys Samwall uses: A (red) Sources, B (green) make the highlighted camera big, C (yellow) Diagnostics,
+      // CH +/- camera in fullscreen
+      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ChannelUp', 'ChannelDown']);
     } catch (e) { /* not on a TV */ }
   }
 
@@ -187,14 +190,14 @@
   }
 
   function rebuildCams() {
-    var failed = {};
-    cams.forEach(function (c) { if (c.liveFailed) failed[c.key] = true; });
+    var failed = {}, aspect = {};
+    cams.forEach(function (c) { if (c.liveFailed) failed[c.key] = true; if (c.aspect) aspect[c.key] = c.aspect; });
     cams = [];
     state.sources.forEach(function (src) {
       var l = live[src.id];
       (l && l.cams || []).forEach(function (cam) {
         var key = src.id + ':' + cam.id;
-        cams.push({ src: src, cam: cam, key: key, liveFailed: !!failed[key] });
+        cams.push({ src: src, cam: cam, key: key, liveFailed: !!failed[key], aspect: aspect[key] || cam.aspect || 0 });
       });
     });
   }
@@ -382,7 +385,7 @@
     var bar = document.querySelector('#grid-screen .bar');
     if (!bar.querySelector('button')) {
       [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }],
-       [careLabel(), stepCare, 'care-btn'], [namesLabel(), toggleNames, 'names-btn']]
+       [layoutLabel(), toggleLayout, 'layout-btn'], [careLabel(), stepCare, 'care-btn'], [namesLabel(), toggleNames, 'names-btn']]
         .forEach(function (b) {
           var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]);
           if (b[2]) el.id = b[2];
@@ -392,10 +395,6 @@
     var bad = state.sources.filter(function (s) { return live[s.id] && live[s.id].error; });
     $('grid-status').textContent = cams.length + ' camera' + (cams.length === 1 ? '' : 's') +
       (bad.length ? ' · ' + bad.length + ' source(s) failed: ' + bad.map(function (s) { return live[s.id].error; }).join('; ') : '');
-    var fit = fitGrid(cams.length, 1920 - 16, 1080 - 16, 8);
-    grid.style.gridTemplateColumns = 'repeat(' + fit.cols + ', 1fr)';
-    grid.style.gridTemplateRows = 'repeat(' + fit.rows + ', 1fr)';
-    grid.style.overflowY = 'hidden';
     cams.forEach(function (c, i) {
       var t = document.createElement('div');
       t.className = 'tile';
@@ -408,9 +407,74 @@
       t.addEventListener('click', function () { openFull(i); });
       grid.appendChild(t);
     });
+    placeTiles();
     var lastIdx = cams.findIndex(function (c) { return c.key === state.last; });
     CW.nav.set(grid.children[lastIdx >= 0 ? lastIdx : 0] || bar.querySelector('button'));
     startSnapshots();
+  }
+
+  // ---------- layout ----------
+  // 'feature' (default from 3 cameras): one camera big, the others packed around it by their real picture shape.
+  // 'grid': every camera the same size. Green (B) on a tile makes that camera the big one.
+  function layoutMode() { return state.layout || (cams.length >= 3 ? 'feature' : 'grid'); }
+  function layoutLabel() { return 'Layout: ' + (layoutMode() === 'feature' ? 'big + small' : 'even grid'); }
+  function featuredIdx() {
+    var f = state.feature;
+    var i = f ? cams.findIndex(function (c) { return c.key === f || c.cam.id === f; }) : -1;
+    return i >= 0 ? i : 0;
+  }
+  function toggleLayout() {
+    state.layout = layoutMode() === 'feature' ? 'grid' : 'feature';
+    CW.save(state);
+    $('layout-btn').textContent = layoutLabel();
+    placeTiles();
+    toast(state.layout === 'feature' ? 'One camera big. Highlight another camera and press B (green) to make it the big one'
+                                     : 'All cameras the same size');
+    toastTimer = setTimeout(function () { $('toast').hidden = true; }, 5000);
+  }
+  function makeBig(tile) {
+    var i = tile && tile.dataset ? +tile.dataset.idx : -1;
+    if (!(i >= 0) || !cams[i]) return;
+    state.feature = cams[i].key;
+    state.layout = 'feature';
+    CW.save(state);
+    var btn = $('layout-btn'); if (btn) btn.textContent = layoutLabel();
+    placeTiles();
+  }
+
+  // Position the existing tiles for the current layout (no reload of pictures).
+  var GAP = 8, PAD = 8;
+  function placeTiles() {
+    var grid = $('grid'), tiles = grid.children;
+    if (layoutMode() === 'feature' && cams.length >= 2 && CW.layout) {
+      var rects = CW.layout.feature(cams.map(function (c) { return c.aspect || 16 / 9; }), featuredIdx(),
+                                    1920 - 2 * PAD, 1080 - 2 * PAD, GAP);
+      grid.classList.add('free');
+      grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '';
+      Array.prototype.forEach.call(tiles, function (t, i) {
+        var r = rects[i]; if (!r) return;
+        t.style.left = (PAD + r.x) + 'px'; t.style.top = (PAD + r.y) + 'px';
+        t.style.width = r.w + 'px'; t.style.height = r.h + 'px';
+      });
+      return;
+    }
+    grid.classList.remove('free');
+    Array.prototype.forEach.call(tiles, function (t) { t.style.left = t.style.top = t.style.width = t.style.height = ''; });
+    var fit = fitGrid(cams.length, 1920 - 2 * PAD, 1080 - 2 * PAD, GAP);
+    grid.style.gridTemplateColumns = 'repeat(' + fit.cols + ', 1fr)';
+    grid.style.gridTemplateRows = 'repeat(' + fit.rows + ', 1fr)';
+  }
+
+  // A camera's real picture shape, learnt from its first picture; a clear change re-lays the grid once.
+  var relayoutTimer = null;
+  function learnAspect(i, img) {
+    var c = cams[i];
+    if (!c || !img.naturalWidth || !img.naturalHeight) return;
+    var a = img.naturalWidth / img.naturalHeight;
+    if (c.aspect && Math.abs(a / c.aspect - 1) < 0.04) return;
+    c.aspect = a;
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(function () { if (screen === 'grid') placeTiles(); }, 300);
   }
 
   // Columns x rows that make n 16:9 pictures as large as possible in w x h (every camera on screen, no scrolling).
@@ -441,7 +505,11 @@
         CW.log('grid live ' + c.cam.name + ' failed, using snapshots');
         c.liveFailed = true; img.onerror = null; startSnapshots();
       };
-      if (!c.liveFailed) img.src = c.cam.gridLive;
+      if (!c.liveFailed) {
+        img.src = c.cam.gridLive;
+        // a multipart MJPEG <img> may never fire load: read its size once the first frames are in
+        setTimeout(function () { if (snapTimer === gen) learnAspect(i, img); }, 4000);
+      }
     });
     Object.keys(bySource).forEach(function (sid) {
       var list = bySource[sid].filter(function (i) { return !cams[i].cam.gridLive || cams[i].liveFailed; }), pos = 0;
@@ -454,6 +522,7 @@
         CW.fetchSnapshot(cams[i].cam.snapshot).then(function (url) {
           var img = tile.querySelector('img');
           var old = img.src;
+          img.onload = function () { learnAspect(i, img); };
           img.src = url;
           if (old && old.indexOf('blob:') === 0) URL.revokeObjectURL(old);
           tile.classList.remove('offline');
@@ -720,6 +789,7 @@
     if (k === 13) { CW.nav.activate(); e.preventDefault(); return; }
     if (k === 403) { showSetup(); e.preventDefault(); return; }          // red (A)
     if (k === 405) { showDiag(); e.preventDefault(); return; }           // yellow (C)
+    if (k === 404 && screen === 'grid') { makeBig(CW.nav.get()); e.preventDefault(); return; }   // green (B)
     if (k === 10009 || k === 27 || k === 8) {
       e.preventDefault();
       if (screen === 'setup' || screen === 'diag') { if (cams.length || state.sources.length) showGrid(); return; }

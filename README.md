@@ -17,6 +17,7 @@ Samwall is a free app for Samsung smart TVs. Tell it where your camera recorder 
 ## What you get
 
 - **All cameras at a glance:** a grid of live pictures from every camera your NVR knows about.
+- **One camera big, the rest around it:** from three cameras the grid shows one camera large and packs the others into the space beside and under it, each at its real picture shape (portrait phone cameras get a tall tile). Highlight any camera and press **B** (green) to make it the big one; the **Layout** button switches to an even grid and back. A private build's `provision.json` can preset `"layout": "feature"` and `"feature": "<camera id>"`.
 - **Full screen in one press:** highlight a camera and press OK. Use ◀ ▶ to flip to the next camera, Back to return to the grid.
 - **Works with what you have:** Frigate, Blue Iris, Agent DVR / iSpy, go2rtc, Shinobi, ZoneMinder and Home Assistant (details [below](#supported-nvrs)).
 - **Set up once:** it remembers your NVRs, and it can show cameras from several NVRs together.

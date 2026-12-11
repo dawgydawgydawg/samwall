@@ -114,7 +114,9 @@
                              : Object.assign({ kind: 'mjpeg', url: s.base + mjpegPath, headers: s.headers }, auth);
         return {
           id: n,
-          name: prettify(n),
+          name: c.friendly_name || prettify(n),     // the name the owner gave it in Frigate, if any
+          // picture shape from the detect size (Frigate's snapshots and MJPEG use it); learnt from the picture otherwise
+          aspect: c.detect && c.detect.width && c.detect.height ? c.detect.width / c.detect.height : 0,
           // Live grid tile: small, low-fps MJPEG through the helper relay (plain <img>, no video decoder used)
           gridLive: s.helper ? CW.service.via(s.real + '/api/' + encodeURIComponent(n) + '?fps=5&h=360') : null,
           snapshot: { url: s.base + '/api/' + encodeURIComponent(n) + '/latest.jpg?h=360', headers: s.headers },
