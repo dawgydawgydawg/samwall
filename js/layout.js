@@ -1,7 +1,10 @@
 /* "Big + small" grid layout: one camera large in the top-left corner, every other camera packed into the
  * column on its right and the row under it. Each camera's real picture shape is used (a portrait phone
  * camera gets a tall tile, 4:3 cameras a squarer one), and the split that shows the most picture wins.
- * Pure function, no DOM: CW.layout.feature(aspects, featured, w, h, gap) -> [{x, y, w, h}] per camera.
+ * Pure function, no DOM: CW.layout.feature(aspects, featured, w, h, gap[, fixed]) -> [{x, y, w, h}] per camera,
+ * with .R / .B on the result = camera indexes placed in the right column / the row underneath, in order.
+ * fixed = {R: [...], B: [...]} keeps a user's own arrangement (only the sizes are worked out); if it cannot
+ * fit at all the automatic arrangement is used.
  */
 (function (root) {
   'use strict';
@@ -48,7 +51,7 @@
     return best;
   }
 
-  function feature(aspects, featured, W, H, gap) {
+  function feature(aspects, featured, W, H, gap, fixed) {
     var n = aspects.length;
     if (!n) return [];
     featured = featured >= 0 && featured < n ? featured : 0;
@@ -57,6 +60,10 @@
     aspects.forEach(function (a, i) { if (i !== featured) others.push({ i: i, a: a }); });
     if (!others.length) return [{ x: 0, y: 0, w: W, h: H }];
     var m = others.length, masks = m <= 10 ? (1 << m) : 0;
+    var byIdx = {};
+    others.forEach(function (o) { byIdx[o.i] = o; });
+    var useFixed = fixed && fixed.R && fixed.B && fixed.R.length + fixed.B.length === m &&
+      fixed.R.concat(fixed.B).every(function (i) { return byIdx[i]; });
     var best = null;
     for (var step = 0; step <= 40; step++) {
       var bw = W * (0.4 + 0.6 * step / 40), bh = bw / a0;
@@ -65,10 +72,13 @@
       var below = { x: 0, y: bh + gap, w: bw, h: H - bh - gap };
       var bigArea = bw * bh;
       // which cameras go to the right column (bit set) and which under the big one; > 10 others: split by order
-      var tries = masks ? masks : m + 1;
+      var tries = useFixed ? 1 : masks ? masks : m + 1;
       for (var t = 0; t < tries; t++) {
         var R = [], B = [];
-        others.forEach(function (o, j) { if (masks ? (t >> j) & 1 : j < t) R.push(o); else B.push(o); });
+        if (useFixed) {
+          R = fixed.R.map(function (i) { return byIdx[i]; });
+          B = fixed.B.map(function (i) { return byIdx[i]; });
+        } else others.forEach(function (o, j) { if (masks ? (t >> j) & 1 : j < t) R.push(o); else B.push(o); });
         var fr = fill(right, R, gap), fb = fill(below, B, gap);
         if (!fr || !fb) continue;
         var maxSmall = 0;
@@ -82,19 +92,25 @@
         if (!best || score > best.score) best = { score: score, bw: bw, bh: bh, R: R, B: B, fr: fr, fb: fb };
       }
     }
+    if (!best && useFixed) return feature(aspects, featured, W, H, gap);
     var out = new Array(n);
     if (!best) {   // nothing fits the rules (e.g. very many cameras): big on top, the rest in a row
       var hb = H * 0.7, rest = fill({ x: 0, y: hb + gap, w: W, h: H - hb - gap }, others, gap);
       out[featured] = { x: 0, y: 0, w: W, h: hb };
       others.forEach(function (o, j) { out[o.i] = rest.rects[j]; });
-      return out.map(round);
+      out = out.map(round);
+      out.R = []; out.B = others.map(function (o) { return o.i; });
+      return out;
     }
     // with nothing underneath, centre the big picture vertically
     var by = best.B.length ? 0 : (H - best.bh) / 2;
     out[featured] = { x: 0, y: by, w: best.bw, h: best.bh };
     best.R.forEach(function (o, j) { out[o.i] = best.fr.rects[j]; });
     best.B.forEach(function (o, j) { out[o.i] = best.fb.rects[j]; });
-    return out.map(round);
+    out = out.map(round);
+    out.R = best.R.map(function (o) { return o.i; });
+    out.B = best.B.map(function (o) { return o.i; });
+    return out;
   }
   function round(q) { return { x: Math.round(q.x), y: Math.round(q.y), w: Math.round(q.w), h: Math.round(q.h) }; }
 

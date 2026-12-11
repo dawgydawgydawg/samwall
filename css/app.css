@@ -22,7 +22,7 @@ h2 { font-size: 32px; margin: 32px 0 12px; }
 .bar > * { white-space: nowrap; }
 .bar button { padding: 8px 20px; font-size: 24px; }
 .key { display: inline-block; min-width: 1.4em; text-align: center; border-radius: 6px; color: #000; padding: 0 4px; }
-.key.red { background: #ff5a5a; } .key.green { background: #5fd38d; } .key.yellow { background: #ffd23f; }
+.key.red { background: #ff5a5a; } .key.green { background: #5fd38d; } .key.yellow { background: #ffd23f; } .key.blue { background: #4da3ff; }
 
 /* Grid: fills the whole screen; columns and rows set from JS to make the tiles as big as possible.
    The bar floats over the top and, with the tile names, only shows for a few seconds after a key press. */
@@ -48,6 +48,8 @@ h2 { font-size: 32px; margin: 32px 0 12px; }
   background: linear-gradient(transparent, rgba(0,0,0,.8)); }
 .tile .src { color: var(--muted); font-size: 20px; margin-left: 10px; }
 .tile.offline img { opacity: .25; }
+/* picked up with D: stays marked (even with the bar hidden) until it is dropped */
+#grid-screen .tile.moving { border-color: #ffd23f !important; box-shadow: 0 0 0 6px rgba(255,210,63,.45); opacity: .85; }
 .tile.offline .label::after { content: " · offline"; color: var(--bad); }
 .focus, .tile.focus { border-color: var(--accent) !important; outline: none; box-shadow: 0 0 0 4px rgba(77,163,255,.35); }
 
@@ -80,3 +82,4 @@ button.primary { background: #1d4f86; }
   height: 760px; overflow: auto; white-space: pre-wrap; margin: 20px 0 0; }
 .toast { position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%); background: var(--panel);
   border: 1px solid var(--line); border-radius: 12px; padding: 16px 32px; }
+button[disabled] { opacity: .4; }

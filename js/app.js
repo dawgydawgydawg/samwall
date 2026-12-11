@@ -86,8 +86,8 @@
   function registerKeys() {
     try {
       // Only the keys Samwall uses: A (red) Sources, B (green) make the highlighted camera big, C (yellow) Diagnostics,
-      // CH +/- camera in fullscreen
-      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ChannelUp', 'ChannelDown']);
+      // D (blue) move a camera, CH +/- camera in fullscreen / zoom
+      tizen.tvinputdevice.registerKeyBatch(['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'ChannelUp', 'ChannelDown']);
     } catch (e) { /* not on a TV */ }
   }
 
@@ -200,6 +200,15 @@
         cams.push({ src: src, cam: cam, key: key, liveFailed: !!failed[key], aspect: aspect[key] || cam.aspect || 0 });
       });
     });
+    // the user's own order (moved with D in the even grid); cameras it does not know keep the NVR's order, at the end
+    if (state.order && state.order.length) {
+      var pos = {};
+      state.order.forEach(function (k, i) { pos[k] = i; });
+      cams = cams.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) {
+        var pa = a.c.key in pos ? pos[a.c.key] : 1e6 + a.i, pb = b.c.key in pos ? pos[b.c.key] : 1e6 + b.i;
+        return pa - pb;
+      }).map(function (x) { return x.c; });
+    }
   }
 
   function onAddSource(ev) {
@@ -244,7 +253,7 @@
 
   // ---------- screens ----------
   function show(name) {
-    if (screen === 'grid' && name !== 'grid') stopSnapshots();
+    if (screen === 'grid' && name !== 'grid') { stopSnapshots(); if (moving) endMove(); }
     if (screen === 'full' && name !== 'full') stopFull();
     prevScreen = screen;
     screen = name;
@@ -273,6 +282,7 @@
   }
   function hideChrome() {
     clearTimeout(chromeTimer);
+    if (moving) { chromeTimer = setTimeout(hideChrome, CHROME_MS); return; }
     var a = document.activeElement;
     if (a && a.closest && a.closest('#grid-screen .bar')) a.blur();
     $('grid-screen').classList.add('chrome-hidden');
@@ -385,7 +395,8 @@
     var bar = document.querySelector('#grid-screen .bar');
     if (!bar.querySelector('button')) {
       [['Sources', showSetup], ['Diagnostics', showDiag], ['Reconnect', function () { connectAll().then(renderGrid); }],
-       [layoutLabel(), toggleLayout, 'layout-btn'], [careLabel(), stepCare, 'care-btn'], [namesLabel(), toggleNames, 'names-btn']]
+       [layoutLabel(), toggleLayout, 'layout-btn'], ['Auto arrange', resetArrange, 'arrange-btn'],
+       [careLabel(), stepCare, 'care-btn'], [namesLabel(), toggleNames, 'names-btn']]
         .forEach(function (b) {
           var el = document.createElement('button'); el.textContent = b[0]; el.addEventListener('click', b[1]);
           if (b[2]) el.id = b[2];
@@ -435,20 +446,88 @@
   function makeBig(tile) {
     var i = tile && tile.dataset ? +tile.dataset.idx : -1;
     if (!(i >= 0) || !cams[i]) return;
-    state.feature = cams[i].key;
+    var wasFeature = layoutMode() === 'feature';
     state.layout = 'feature';
-    CW.save(state);
+    if (wasFeature && state.slots && lastAssign) swapCams(cams[i].key, lastAssign.big);
+    else { state.feature = cams[i].key; CW.save(state); }
     var btn = $('layout-btn'); if (btn) btn.textContent = layoutLabel();
     placeTiles();
   }
 
+  // ---------- moving cameras (D / blue) ----------
+  // D on a camera picks it up; the arrows choose where it goes; OK swaps the two; Back or D again cancels.
+  // Big + small: the two cameras trade places and the sizes are worked out again for their shapes.
+  // Even grid: the two trade places in the order (also the order of ◀ ▶ in fullscreen).
+  var moving = null;
+  function startMove(tile) {
+    var i = tile && tile.dataset ? +tile.dataset.idx : -1;
+    if (!(i >= 0) || !cams[i]) return;
+    moving = cams[i].key;
+    tile.classList.add('moving');
+    toast('Moving ' + cams[i].cam.name + ': pick a spot with the arrows, OK to swap, Back to cancel');
+  }
+  function endMove() {
+    moving = null;
+    Array.prototype.forEach.call(document.querySelectorAll('.tile.moving'), function (t) { t.classList.remove('moving'); });
+    hideToast();
+  }
+  function dropMove(tile) {
+    var from = moving;
+    endMove();
+    var i = tile && tile.dataset ? +tile.dataset.idx : -1;
+    if (!(i >= 0) || !cams[i] || cams[i].key === from) return;
+    if (layoutMode() === 'feature' && cams.length >= 2) { swapCams(from, cams[i].key); placeTiles(); return; }
+    var keys = cams.map(function (c) { return c.key; });
+    var a = keys.indexOf(from), b = keys.indexOf(cams[i].key);
+    keys[a] = cams[i].key; keys[b] = from;
+    state.order = keys;
+    CW.save(state);
+    rebuildCams();
+    renderGrid();
+    var j = cams.findIndex(function (c) { return c.key === from; });
+    CW.nav.set($('grid').children[j] || null);
+  }
+  // Swap two cameras in the big + small arrangement (starting from what is on screen) and keep it.
+  function swapCams(ka, kb) {
+    var cur = lastAssign;
+    if (!cur) return;
+    var sw = function (k) { return k === ka ? kb : k === kb ? ka : k; };
+    state.slots = { big: sw(cur.big), right: cur.right.map(sw), below: cur.below.map(sw) };
+    state.feature = state.slots.big;
+    CW.save(state);
+  }
+  function resetArrange() {
+    delete state.slots; delete state.order;
+    CW.save(state);
+    rebuildCams();
+    renderGrid();
+    toast('Cameras arranged automatically again');
+    toastTimer = setTimeout(function () { $('toast').hidden = true; }, 4000);
+  }
+  // The user's arrangement still fits the cameras there are now (same set), or null.
+  function userSlots() {
+    var sl = state.slots;
+    if (!sl || !sl.big) return null;
+    var keys = [sl.big].concat(sl.right || [], sl.below || []);
+    if (keys.length !== cams.length) return null;
+    var idx = {};
+    cams.forEach(function (c, i) { idx[c.key] = i; });
+    if (!keys.every(function (k) { return k in idx; })) return null;
+    return { big: idx[sl.big], R: sl.right.map(function (k) { return idx[k]; }), B: sl.below.map(function (k) { return idx[k]; }) };
+  }
+
   // Position the existing tiles for the current layout (no reload of pictures).
-  var GAP = 8, PAD = 8;
+  var GAP = 8, PAD = 8, lastAssign = null;
   function placeTiles() {
     var grid = $('grid'), tiles = grid.children;
+    var ab = $('arrange-btn');
+    if (ab) ab.disabled = !(state.slots || (state.order && state.order.length));
     if (layoutMode() === 'feature' && cams.length >= 2 && CW.layout) {
-      var rects = CW.layout.feature(cams.map(function (c) { return c.aspect || 16 / 9; }), featuredIdx(),
-                                    1920 - 2 * PAD, 1080 - 2 * PAD, GAP);
+      var us = userSlots(), big = us ? us.big : featuredIdx();
+      var rects = CW.layout.feature(cams.map(function (c) { return c.aspect || 16 / 9; }), big,
+                                    1920 - 2 * PAD, 1080 - 2 * PAD, GAP, us ? { R: us.R, B: us.B } : null);
+      var key = function (i) { return cams[i].key; };
+      lastAssign = { big: cams[big].key, right: (rects.R || []).map(key), below: (rects.B || []).map(key) };
       grid.classList.add('free');
       grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '';
       Array.prototype.forEach.call(tiles, function (t, i) {
@@ -617,7 +696,7 @@
   function hideOsd() { clearTimeout(full.osdTimer); $('full-osd').classList.add('faded'); }
 
   // ---------- zoom (fullscreen) ----------
-  // ▲ starts zoom; then ▲ ▼ zoom in/out, ◀ ▶ pan sideways, CH +/- pan up/down; OK or Back leaves zoom.
+  // ▲ starts zoom; then ◀ ▲ ▼ ▶ move around the picture, CH+ zooms in, CH- or OK zooms out a step, Back leaves zoom.
   function setZoom(z) {
     full.zoom = z && z.level > 1 ? z : (z ? { level: 1, x: 0, y: 0 } : null);
     var p = $('player');
@@ -631,7 +710,7 @@
     if (full.zoom) {
       $('full-zoom').hidden = false;
       $('full-zoom').textContent = 'Zoom ' + full.zoom.level + '×';
-      $('full-hint').textContent = '▲ ▼ zoom · ◀ ▶ CH+/- move · OK or Back: done';
+      $('full-hint').textContent = '◀ ▲ ▼ ▶ move · CH+ zoom in · OK or CH− zoom out · Back: done';
     } else {
       $('full-zoom').hidden = true;
       $('full-hint').textContent = '◀ ▶ camera · ▲ zoom · ▼ stream · Back: grid';
@@ -640,15 +719,15 @@
 
   function zoomKey(k) {
     var z = full.zoom, i = ZOOM_STEPS.indexOf(z.level), step = 25 / z.level;
-    if (k === 38) z.level = ZOOM_STEPS[Math.min(i + 1, ZOOM_STEPS.length - 1)];
-    else if (k === 40) z.level = ZOOM_STEPS[Math.max(i - 1, 0)];
-    else if (k === 37) z.x += step;
+    if (k === 427) z.level = ZOOM_STEPS[Math.min(i + 1, ZOOM_STEPS.length - 1)];       // CH+: zoom in
+    else if (k === 428 || k === 13) z.level = ZOOM_STEPS[Math.max(i - 1, 0)];          // CH- or OK: zoom out a step
+    else if (k === 37) z.x += step;         // ◀ look further left
     else if (k === 39) z.x -= step;
-    else if (k === 427) z.y += step;        // CH+: look further up
-    else if (k === 428) z.y -= step;        // CH-: look further down
-    else if (k === 13 || k === 10009 || k === 27 || k === 8) { setZoom(null); return true; }
+    else if (k === 38) z.y += step;         // ▲ look further up
+    else if (k === 40) z.y -= step;
+    else if (k === 10009 || k === 27 || k === 8) { setZoom(null); return true; }
     else return false;
-    setZoom(z);
+    setZoom(z.level > 1 ? z : null);         // zoomed all the way out = back to the normal camera keys
     return true;
   }
 
@@ -771,7 +850,7 @@
       if (full.zoom) { if (zoomKey(k)) e.preventDefault(); return; }
       if (k === 37 || k === 428) { full.idx = (full.idx - 1 + cams.length) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
       else if (k === 39 || k === 427) { full.idx = (full.idx + 1) % cams.length; full.stream = 0; full.mode = 0; startFull(); }
-      else if (k === 38) { setZoom({ level: 1, x: 0, y: 0 }); zoomKey(38); }
+      else if (k === 38) { setZoom({ level: 1, x: 0, y: 0 }); zoomKey(427); }
       else if (k === 40) {
         if (c && c.cam.streams.length > 1) { full.stream = (full.stream + 1) % c.cam.streams.length; full.mode = 0; startFull(); }
       }
@@ -786,6 +865,14 @@
     }
 
     if (dir) { CW.nav.move(root, dir); e.preventDefault(); return; }
+    if (moving && screen === 'grid') {
+      var on = CW.nav.get();
+      if (k === 13) { if (on && on.classList.contains('tile')) dropMove(on); else endMove(); }
+      else if (k === 406 || k === 10009 || k === 27 || k === 8) endMove();
+      e.preventDefault();
+      return;
+    }
+    if (k === 406 && screen === 'grid') { startMove(CW.nav.get()); e.preventDefault(); return; }   // blue (D)
     if (k === 13) { CW.nav.activate(); e.preventDefault(); return; }
     if (k === 403) { showSetup(); e.preventDefault(); return; }          // red (A)
     if (k === 405) { showDiag(); e.preventDefault(); return; }           // yellow (C)
